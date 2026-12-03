@@ -1,6 +1,6 @@
 # Livro de Ocorrência Digital — Relatório de Turno
 
-Aplicação web em React + TypeScript + Vite + Tailwind CSS integrada ao **Supabase** e pronta para deploy no **Cloudflare Pages**.
+Aplicação web em React + TypeScript + Vite + Tailwind CSS integrada ao **Supabase** e pronta para deploy no **Cloudflare Workers** ou **Cloudflare Pages**.
 
 ## Turnos Configurados
 - **MANHÃ (06:00 às 15:00)**
@@ -15,4 +15,14 @@ Aplicação web em React + TypeScript + Vite + Tailwind CSS integrada ao **Supab
    npm install
    npm run dev
    ```
-4. Para publicar no **Cloudflare Pages**, conecte este repositório GitHub, use `npm run build` como Build command, `dist` como Build output directory e adicione as variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`.
+
+## Deploy no Cloudflare Workers (via Git / Workers Builds)
+O projeto já inclui o arquivo `wrangler.jsonc` configurado com `assets.directory: "./dist"` e `not_found_handling: "single-page-application"`.
+- **Build command:** `npm run build`
+- **Deploy command:** `npx wrangler deploy`
+- **Variáveis de ambiente (Build variables):** `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`
+
+## Deploy no Cloudflare Pages (alternativa)
+- **Build command:** `npm run build`
+- **Build output directory:** `dist`
+- **Environment variables:** `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`
