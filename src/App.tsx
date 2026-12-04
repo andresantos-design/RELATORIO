@@ -34,11 +34,6 @@ import {
 import { FleetListManager } from './components/FleetListManager';
 import { HistoryModal } from './components/HistoryModal';
 import { PrintSheet } from './components/PrintSheet';
-import {
-  UserProfileMenu,
-  mapDBRowToProfile,
-} from './components/UserProfileMenu';
-import { AuthGate } from './components/AuthGate';
 
 const INITIAL_FORM = (defaultLeader = '', defaultSeniores = ''): ShiftReportForm => ({
   periodo: detectCurrentShift(),
@@ -142,7 +137,15 @@ export function App() {
             profile?: UserProfileDBRow | null;
           };
           if (active && data.profile) {
-            const loaded = mapDBRowToProfile(data.profile);
+            const loaded: UserProfile = {
+              id: data.profile.id,
+              nome: data.profile.nome || '',
+              sobrenome: data.profile.sobrenome || '',
+              nomeGuerra: data.profile.nome_guerra || '',
+              email: data.profile.email || '',
+              funcao: data.profile.funcao || '',
+              avatarUrl: data.profile.avatar_url || '',
+            };
             setProfile(loaded);
             applyCallsignToForm(loaded);
           }
@@ -414,25 +417,7 @@ export function App() {
                 </button>
               )}
 
-              <div className="pl-1 border-l border-emerald-800">
-                <UserProfileMenu
-                  profile={profile}
-                  loading={profileLoading}
-                  onProfileSaved={handleProfileSaved}
-                  onApplyCallsignToShift={handleApplyCallsignExplicitly}
-                  onLogout={async () => {
-                    setProfile({
-                      nome: 'Operador',
-                      sobrenome: '',
-                      nomeGuerra: '',
-                      email: '',
-                      funcao: 'Líder de Serviço',
-                      avatarUrl: '',
-                    });
-                  }}
-                  onError={(msg) => showFeedback('error', msg)}
-                />
-              </div>
+
             </div>
           </div>
         </header>
