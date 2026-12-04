@@ -10,7 +10,6 @@ import {
   User,
   RefreshCw,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
 import { ShiftReportDBRow, ShiftReportForm } from '../types/report';
 import { formatDateBR } from '../utils/formatReport';
 
@@ -35,37 +34,51 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const fetchReports = async () => {
     setLoading(true);
     setErrorMsg(null);
-    const { data, error } = await supabase
-      .from('shift_reports')
-      .select('*')
-      .order('data_turno', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(50);
+    try {
+      const response = await fetch('/api/reports');
+      const result = (await response.json().catch(() => ({}))) as {
+        reports?: ShiftReportDBRow[];
+        error?: string;
+      };
 
-    if (error) {
-      setErrorMsg(`Erro ao buscar histórico: ${error.message}`);
-    } else {
-      setReports((data as ShiftReportDBRow[]) || []);
+      if (!response.ok) {
+        setErrorMsg(result.error || 'Erro ao buscar histórico no servidor.');
+      } else {
+        setReports(Array.isArray(result.reports) ? result.reports : []);
+      }
+    } catch {
+      setErrorMsg('Não foi possível conectar ao servidor para listar os turnos.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
     if (isOpen) {
-      fetchReports();
+      void fetchReports();
     }
   }, [isOpen]);
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Deseja excluir permanentemente este relatório do Supabase?')) {
+    if (!window.confirm('Deseja excluir permanentemente este relatório do banco de dados?')) {
       return;
     }
-    const { error } = await supabase.from('shift_reports').delete().eq('id', id);
-    if (error) {
-      alert(`Erro ao excluir: ${error.message}`);
-      return;
+
+    try {
+      const response = await fetch(`/api/reports/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string };
+
+      if (!response.ok) {
+        alert(`Erro ao excluir: ${result.error || response.statusText}`);
+        return;
+      }
+
+      setReports((prev) => prev.filter((r) => r.id !== id));
+    } catch {
+      alert('Falha de rede ao excluir o relatório.');
     }
-    setReports((prev) => prev.filter((r) => r.id !== id));
   };
 
   const mapRowToForm = (row: ShiftReportDBRow): ShiftReportForm => ({
@@ -116,8 +129,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={fetchReports}
-              className="p-2 text-slate-500 hover:text-emerald-700 hover:bg-slate-100 rounded-lg transition"
+              onClick={() => void fetchReports()}
+              className="p-2 text-slate-500 hover:text-emerald-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
               title="Atualizar lista"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -125,7 +138,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition"
+              className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -149,7 +162,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
           {loading ? (
             <div className="flex flex-col items-center justify-center py-12 text-slate-500">
               <Loader2 className="w-8 h-8 animate-spin text-emerald-700 mb-2" />
-              <span className="text-sm">Sincronizando relatórios com Supabase...</span>
+              <span className="text-sm">Sincronizando relatórios via servidor...</span>
             </div>
           ) : errorMsg ? (
             <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
@@ -218,7 +231,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(row.id)}
+                      onClick={() => void handleDelete(row.id)}
                       className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                       title="Excluir registro"
                     >

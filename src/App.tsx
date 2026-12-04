@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { Session } from '@supabase/supabase-js';
+import React, { useState } from 'react';
 import {
   ClipboardCheck,
   Copy,
@@ -14,8 +13,6 @@ import {
   Clock,
   CloudCheck,
   Loader2,
-  LogIn,
-  LogOut,
 } from 'lucide-react';
 import { ShiftReportForm } from './types/report';
 import {
@@ -26,9 +23,7 @@ import {
 } from './utils/formatReport';
 import { FleetListManager } from './components/FleetListManager';
 import { HistoryModal } from './components/HistoryModal';
-import { AuthModal } from './components/AuthModal';
 import { PrintSheet } from './components/PrintSheet';
-import { supabase } from './lib/supabase';
 
 const INITIAL_FORM = (): ShiftReportForm => ({
   periodo: detectCurrentShift(),
@@ -64,24 +59,6 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-  const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [session, setSession] = useState<Session | null>(null);
-  const [isGuest, setIsGuest] = useState(false);
-  const [pendingAction, setPendingAction] = useState<'save' | 'history' | null>(null);
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session ?? null);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession ?? null);
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
 
   const formattedOutput = generateFormattedReport(form, previewMode);
 
@@ -95,88 +72,44 @@ export function App() {
     }
   };
 
-  const executeSaveSupabase = async () => {
+  const handleSaveReport = async () => {
     setSaving(true);
     setSavedToast(null);
 
-    const payload = {
-      periodo: form.periodo,
-      data_turno: form.dataTurno,
-      seniores: form.seniores,
-      pts_emitidas: form.ptsEmitidas,
-      teve_vazamento: form.teveVazamento,
-      detalhe_vazamento: form.detalheVazamento,
-      usou_mantas: form.usouMantas,
-      detalhe_mantas: form.detalheMantas,
-      ocorrencia_turno: form.ocorrenciaTurno,
-      frotas_fora_servico: form.frotasForaServico,
-      frotas_hibernacao: form.frotasHibernacao,
-      observacoes_extra: form.observacoesExtra,
-      lider_servico: form.liderServico,
-      updated_at: new Date().toISOString(),
-    };
+    try {
+      const endpoint = form.id ? `/api/reports/${form.id}` : '/api/reports';
+      const method = form.id ? 'PUT' : 'POST';
+      const response = await fetch(endpoint, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
 
-    const { data, error } = form.id
-      ? await supabase
-          .from('shift_reports')
-          .update(payload)
-          .eq('id', form.id)
-          .select()
-          .single()
-      : await supabase.from('shift_reports').insert(payload).select().single();
+      const result = (await response.json().catch(() => ({}))) as {
+        report?: { id?: string };
+        error?: string;
+      };
 
-    setSaving(false);
-
-    if (error) {
-      alert(`Falha ao salvar no Supabase: ${error.message}`);
-      return;
-    }
-
-    if (data?.id) {
-      setForm((prev) => ({ ...prev, id: data.id }));
-    }
-
-    setSavedToast('Relatório salvo no Supabase com sucesso!');
-    setTimeout(() => setSavedToast(null), 3500);
-  };
-
-  const handleSaveSupabase = async () => {
-    if (!session) {
-      if (isGuest) {
-        setSavedToast(
-          'Modo convidado local ativo. Faça login ou configure o Supabase para salvar no banco.'
-        );
-        setTimeout(() => setSavedToast(null), 3500);
+      if (!response.ok) {
+        alert(`Falha ao salvar no banco de dados: ${result.error || response.statusText}`);
         return;
       }
-      setPendingAction('save');
-      setIsAuthOpen(true);
-      return;
+
+      if (result.report?.id) {
+        setForm((prev) => ({ ...prev, id: result.report!.id }));
+      }
+
+      setSavedToast('Relatório salvo no Supabase com sucesso!');
+      setTimeout(() => setSavedToast(null), 3500);
+    } catch {
+      alert('Não foi possível conectar ao servidor para salvar o relatório.');
+    } finally {
+      setSaving(false);
     }
-    await executeSaveSupabase();
   };
 
   const handleOpenHistory = () => {
-    if (!session) {
-      if (isGuest) {
-        setSavedToast(
-          'Modo convidado local ativo. Faça login ou configure o Supabase para acessar o histórico.'
-        );
-        setTimeout(() => setSavedToast(null), 3500);
-        return;
-      }
-      setPendingAction('history');
-      setIsAuthOpen(true);
-      return;
-    }
     setIsHistoryOpen(true);
-  };
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    setIsGuest(false);
-    setSavedToast('Sessão encerrada.');
-    setTimeout(() => setSavedToast(null), 2500);
   };
 
   const handleReset = () => {
@@ -224,40 +157,6 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2">
-              {session || isGuest ? (
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-200 border border-emerald-700 rounded-lg transition cursor-pointer"
-                  title={
-                    session
-                      ? `Conectado como ${session.user.is_anonymous ? 'Convidado (JWT)' : session.user.email || 'usuário'} (Sair)`
-                      : 'Modo Convidado (Sair)'
-                  }
-                >
-                  <LogOut className="w-4 h-4 text-emerald-300" />
-                  <span className="hidden md:inline max-w-[140px] truncate">
-                    {session
-                      ? session.user.is_anonymous
-                        ? 'Convidado'
-                        : session.user.email
-                      : 'Convidado'}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingAction(null);
-                    setIsAuthOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
-                >
-                  <LogIn className="w-4 h-4 text-amber-400" />
-                  <span className="hidden sm:inline">Entrar</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 onClick={handleOpenHistory}
@@ -269,7 +168,7 @@ export function App() {
 
               <button
                 type="button"
-                onClick={handleSaveSupabase}
+                onClick={handleSaveReport}
                 disabled={saving}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60"
               >
@@ -627,34 +526,6 @@ export function App() {
         onClose={() => setIsHistoryOpen(false)}
         onLoadFull={(report) => setForm(report)}
         onLoadFleetsOnly={handleLoadFleetsOnly}
-      />
-
-      <AuthModal
-        isOpen={isAuthOpen}
-        onClose={() => {
-          setIsAuthOpen(false);
-          setPendingAction(null);
-        }}
-        onAuthenticated={() => {
-          setIsGuest(false);
-          if (pendingAction === 'history') {
-            setIsHistoryOpen(true);
-          } else if (pendingAction === 'save') {
-            void executeSaveSupabase();
-          }
-          setPendingAction(null);
-        }}
-        onGuestAccess={(withSupabaseJwt) => {
-          setIsGuest(true);
-          if (!withSupabaseJwt) {
-            setSavedToast('Acesso como convidado ativado (modo local).');
-            setTimeout(() => setSavedToast(null), 3500);
-          } else {
-            setSavedToast('Acesso como convidado conectado via JWT!');
-            setTimeout(() => setSavedToast(null), 3000);
-          }
-          setPendingAction(null);
-        }}
       />
     </>
   );
