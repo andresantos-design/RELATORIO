@@ -14,6 +14,7 @@ import { mapDBRowToProfile } from './UserProfileMenu';
 
 interface AuthGateProps {
   onAuthenticated: (profile: UserProfile) => void;
+  onContinueAsGuest: () => void;
 }
 
 const ROLE_PRESETS = [
@@ -23,7 +24,10 @@ const ROLE_PRESETS = [
   'Supervisor Operacional',
 ];
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({
+  onAuthenticated,
+  onContinueAsGuest,
+}) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -414,6 +418,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               </span>
             </button>
           </form>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              ou
+            </span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={onContinueAsGuest}
+              className="w-full py-2.5 px-4 rounded-xl font-semibold text-sm bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition cursor-pointer flex items-center justify-center gap-2"
+            >
+              <User className="w-4 h-4 text-emerald-700" />
+              <span>Entrar como Convidado</span>
+            </button>
+            <p className="text-[11px] text-center text-slate-500">
+              Preencha, imprima ou envie relatórios no WhatsApp sem cadastro.
+            </p>
+          </div>
         </div>
       </div>
     </div>

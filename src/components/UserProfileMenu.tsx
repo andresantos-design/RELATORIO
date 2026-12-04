@@ -19,8 +19,10 @@ import { prepareSquareAvatarBlob } from '../utils/avatarImage';
 interface UserProfileMenuProps {
   profile: UserProfile | null;
   loading: boolean;
+  isGuest?: boolean;
   onProfileSaved: (updated: UserProfile) => void;
   onApplyCallsignToShift: (profile: UserProfile) => void;
+  onSwitchToAuth?: () => void;
   onLogout: () => Promise<void>;
   onError: (msg: string) => void;
 }
@@ -56,8 +58,10 @@ export function mapDBRowToProfile(row: UserProfileDBRow): UserProfile {
 export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   profile,
   loading,
+  isGuest = false,
   onProfileSaved,
   onApplyCallsignToShift,
+  onSwitchToAuth,
   onLogout,
   onError,
 }) => {
@@ -387,31 +391,45 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
             </div>
 
             <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 space-y-2">
-              <div className="flex items-center gap-2">
+              {isGuest ? (
                 <button
                   type="button"
-                  onClick={openEditModal}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-900 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
+                  onClick={() => {
+                    setIsExpanded(false);
+                    onSwitchToAuth?.();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-900 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
                 >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Editar Perfil
+                  <User className="w-3.5 h-3.5" />
+                  Entrar ou Cadastrar Conta
                 </button>
-
-                {profile?.nomeGuerra && (
+              ) : (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      onApplyCallsignToShift(profile);
-                      setIsExpanded(false);
-                    }}
-                    className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition cursor-pointer"
-                    title="Preencher este nome de guerra no relatório atual"
+                    onClick={openEditModal}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-900 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    Usar no Turno
+                    <Pencil className="w-3.5 h-3.5" />
+                    Editar Perfil
                   </button>
-                )}
-              </div>
+
+                  {profile?.nomeGuerra && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyCallsignToShift(profile);
+                        setIsExpanded(false);
+                      }}
+                      className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition cursor-pointer"
+                      title="Preencher este nome de guerra no relatório atual"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Usar no Turno
+                    </button>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"
@@ -424,7 +442,13 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
                 ) : (
                   <LogOut className="w-3.5 h-3.5" />
                 )}
-                <span>{loggingOut ? 'Saindo...' : 'Sair (Logout)'}</span>
+                <span>
+                  {loggingOut
+                    ? 'Saindo...'
+                    : isGuest
+                      ? 'Sair do Modo Convidado'
+                      : 'Sair (Logout)'}
+                </span>
               </button>
             </div>
           </div>

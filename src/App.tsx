@@ -84,6 +84,7 @@ interface FeedbackBanner {
 export function App() {
   const [form, setForm] = useState<ShiftReportForm>(() => INITIAL_FORM());
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
   const [profileLoading, setProfileLoading] = useState(true);
   const [previewMode, setPreviewMode] = useState<'whatsapp' | 'plain'>('whatsapp');
   const [copied, setCopied] = useState(false);
@@ -154,21 +155,39 @@ export function App() {
   }, []);
 
   const handleAuthenticated = (authenticatedProfile: UserProfile) => {
+    setIsGuest(false);
     setProfile(authenticatedProfile);
     const defaults = getCallsignDefaults(authenticatedProfile);
     setForm(INITIAL_FORM(defaults.liderServico, defaults.seniores));
     setFeedback(null);
   };
 
+  const handleContinueAsGuest = () => {
+    setIsGuest(true);
+    setProfile({
+      nome: 'Convidado',
+      sobrenome: '',
+      nomeGuerra: '',
+      email: '',
+      funcao: 'Acesso Convidado',
+      avatarUrl: '',
+    });
+    setForm(INITIAL_FORM());
+    setFeedback(null);
+  };
+
   const handleLogout = async () => {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Limpa estado local mesmo em caso de queda de rede
+    if (!isGuest) {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // Limpa estado local mesmo em caso de queda de rede
+      }
     }
     setIsHistoryOpen(false);
     setConfirmReset(false);
     setFeedback(null);
+    setIsGuest(false);
     setProfile(null);
     setForm(INITIAL_FORM());
   };
@@ -217,7 +236,26 @@ export function App() {
     setTimeout(() => setCopied(false), 3000);
   };
 
+  const handleOpenHistory = () => {
+    if (isGuest) {
+      showFeedback(
+        'error',
+        'Modo Convidado: faça login ou cadastro no avatar para acessar o histórico salvo no banco.'
+      );
+      return;
+    }
+    setIsHistoryOpen(true);
+  };
+
   const handleSaveReport = async (forceCreateNew = false) => {
+    if (isGuest) {
+      showFeedback(
+        'error',
+        'Modo Convidado: envie direto para o WhatsApp ou imprima. Para salvar no Supabase, entre ou cadastre-se.'
+      );
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
 
@@ -360,7 +398,12 @@ export function App() {
   }
 
   if (!profile) {
-    return <AuthGate onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthGate
+        onAuthenticated={handleAuthenticated}
+        onContinueAsGuest={handleContinueAsGuest}
+      />
+    );
   }
 
   return (
@@ -382,7 +425,7 @@ export function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsHistoryOpen(true)}
+                onClick={handleOpenHistory}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
               >
                 <History className="w-4 h-4 text-amber-400" />
@@ -451,8 +494,10 @@ export function App() {
                 <UserProfileMenu
                   profile={profile}
                   loading={profileLoading}
+                  isGuest={isGuest}
                   onProfileSaved={handleProfileSaved}
                   onApplyCallsignToShift={handleApplyCallsignExplicitly}
+                  onSwitchToAuth={() => void handleLogout()}
                   onLogout={handleLogout}
                   onError={(msg) => showFeedback('error', msg)}
                 />
