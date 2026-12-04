@@ -41,25 +41,3 @@ export interface ShiftReportDBRow {
   observacoes_extra: string;
   lider_servico: string;
 }
-
-export interface UserProfile {
-  id?: string;
-  nome: string;
-  sobrenome: string;
-  nomeGuerra: string;
-  email: string;
-  funcao: string;
-  avatarUrl: string;
-}
-
-export interface UserProfileDBRow {
-  id: string;
-  created_at: string;
-  updated_at: string;
-  nome: string;
-  sobrenome: string;
-  nome_guerra: string;
-  email: string;
-  funcao: string;
-  avatar_url: string;
-}

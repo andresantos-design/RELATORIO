@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ClipboardCheck,
-  MessageCircle,
+  Copy,
   Check,
   Save,
   History,
@@ -18,12 +18,7 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import {
-  ShiftReportDBRow,
-  ShiftReportForm,
-  UserProfile,
-  UserProfileDBRow,
-} from './types/report';
+import { ShiftReportDBRow, ShiftReportForm } from './types/report';
 import {
   SHIFT_OPTIONS,
   detectCurrentShift,
@@ -34,16 +29,11 @@ import {
 import { FleetListManager } from './components/FleetListManager';
 import { HistoryModal } from './components/HistoryModal';
 import { PrintSheet } from './components/PrintSheet';
-import {
-  UserProfileMenu,
-  mapDBRowToProfile,
-} from './components/UserProfileMenu';
-import { AuthGate } from './components/AuthGate';
 
-const INITIAL_FORM = (defaultLeader = '', defaultSeniores = ''): ShiftReportForm => ({
+const INITIAL_FORM = (): ShiftReportForm => ({
   periodo: detectCurrentShift(),
   dataTurno: getTodayISO(),
-  seniores: defaultSeniores,
+  seniores: '',
   ptsEmitidas: '0',
   teveVazamento: false,
   detalheVazamento: '',
@@ -53,28 +43,8 @@ const INITIAL_FORM = (defaultLeader = '', defaultSeniores = ''): ShiftReportForm
   frotasForaServico: [],
   frotasHibernacao: [],
   observacoesExtra: '',
-  liderServico: defaultLeader,
+  liderServico: '',
 });
-
-function getCallsignDefaults(profile: UserProfile | null): {
-  liderServico: string;
-  seniores: string;
-  targetField: 'liderServico' | 'seniores';
-} {
-  const callsign = profile?.nomeGuerra.trim() || '';
-  if (!callsign) {
-    return { liderServico: '', seniores: '', targetField: 'liderServico' };
-  }
-  const role = (profile?.funcao || '').toLowerCase();
-  const isSeniorRole =
-    (role.includes('sênior') || role.includes('senior')) &&
-    !role.includes('líder') &&
-    !role.includes('lider');
-
-  return isSeniorRole
-    ? { liderServico: '', seniores: callsign, targetField: 'seniores' }
-    : { liderServico: callsign, seniores: '', targetField: 'liderServico' };
-}
 
 interface FeedbackBanner {
   type: 'success' | 'error';
@@ -82,10 +52,7 @@ interface FeedbackBanner {
 }
 
 export function App() {
-  const [form, setForm] = useState<ShiftReportForm>(() => INITIAL_FORM());
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isGuest, setIsGuest] = useState(false);
-  const [profileLoading, setProfileLoading] = useState(true);
+  const [form, setForm] = useState<ShiftReportForm>(INITIAL_FORM);
   const [previewMode, setPreviewMode] = useState<'whatsapp' | 'plain'>('whatsapp');
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -103,159 +70,20 @@ export function App() {
     }, 4500);
   };
 
-  const applyCallsignToForm = (
-    targetProfile: UserProfile | null,
-    previousCallsign = ''
-  ) => {
-    const callsign = targetProfile?.nomeGuerra.trim() || '';
-    if (!callsign) return;
-    const { targetField } = getCallsignDefaults(targetProfile);
-
-    setForm((prev) => {
-      if (targetField === 'seniores') {
-        if (!prev.seniores.trim() || prev.seniores.trim() === previousCallsign) {
-          return { ...prev, seniores: callsign };
-        }
-        return prev;
-      }
-      if (!prev.liderServico.trim() || prev.liderServico.trim() === previousCallsign) {
-        return { ...prev, liderServico: callsign };
-      }
-      return prev;
-    });
-  };
-
-  useEffect(() => {
-    let active = true;
-    const loadSession = async () => {
-      try {
-        const res = await fetch('/api/auth/me');
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
-          return;
-        }
-        const data = (await res.json().catch(() => ({}))) as {
-          user?: UserProfileDBRow | null;
-        };
-        if (active && data.user) {
-          const loaded = mapDBRowToProfile(data.user);
-          setProfile(loaded);
-          applyCallsignToForm(loaded);
-        }
-      } catch {
-        // Silencioso caso a sessão ainda não exista
-      } finally {
-        if (active) setProfileLoading(false);
-      }
-    };
-    void loadSession();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleAuthenticated = (authenticatedProfile: UserProfile) => {
-    setIsGuest(false);
-    setProfile(authenticatedProfile);
-    const defaults = getCallsignDefaults(authenticatedProfile);
-    setForm(INITIAL_FORM(defaults.liderServico, defaults.seniores));
-    setFeedback(null);
-  };
-
-  const handleContinueAsGuest = () => {
-    setIsGuest(true);
-    setProfile({
-      nome: 'Convidado',
-      sobrenome: '',
-      nomeGuerra: '',
-      email: '',
-      funcao: 'Acesso Convidado',
-      avatarUrl: '',
-    });
-    setForm(INITIAL_FORM());
-    setFeedback(null);
-  };
-
-  const handleLogout = async () => {
-    if (!isGuest) {
-      try {
-        await fetch('/api/auth/logout', { method: 'POST' });
-      } catch {
-        // Limpa estado local mesmo em caso de queda de rede
-      }
-    }
-    setIsHistoryOpen(false);
-    setConfirmReset(false);
-    setFeedback(null);
-    setIsGuest(false);
-    setProfile(null);
-    setForm(INITIAL_FORM());
-  };
-
-  const handleProfileSaved = (updated: UserProfile) => {
-    const previousCallsign = profile?.nomeGuerra.trim() || '';
-    setProfile(updated);
-    applyCallsignToForm(updated, previousCallsign);
-    showFeedback('success', 'Perfil do usuário salvo no banco de dados!');
-  };
-
-  const handleApplyCallsignExplicitly = (targetProfile: UserProfile) => {
-    const callsign = targetProfile.nomeGuerra.trim();
-    if (!callsign) return;
-    const { targetField } = getCallsignDefaults(targetProfile);
-    setForm((prev) =>
-      targetField === 'seniores'
-        ? { ...prev, seniores: callsign }
-        : { ...prev, liderServico: callsign }
-    );
-    showFeedback(
-      'success',
-      `Nome de guerra "${callsign}" aplicado em ${
-        targetField === 'seniores' ? 'SENIORES' : 'LÍDER DE SERVIÇO'
-      }.`
-    );
-  };
-
-  const handleSendToWhatsApp = () => {
-    const whatsappText = generateFormattedReport(form, 'whatsapp');
-    const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
-
-    const link = document.createElement('a');
-    link.href = whatsappUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(whatsappText).catch(() => undefined);
-    }
-
-    setCopied(true);
-    setTimeout(() => setCopied(false), 3000);
-  };
-
-  const handleOpenHistory = () => {
-    if (isGuest) {
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(formattedOutput);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
       showFeedback(
         'error',
-        'Modo Convidado: faça login ou cadastro no avatar para acessar o histórico salvo no banco.'
+        'Não foi possível copiar automaticamente. Selecione o texto na pré-visualização.'
       );
-      return;
     }
-    setIsHistoryOpen(true);
   };
 
   const handleSaveReport = async (forceCreateNew = false) => {
-    if (isGuest) {
-      showFeedback(
-        'error',
-        'Modo Convidado: envie direto para o WhatsApp ou imprima. Para salvar no Supabase, entre ou cadastre-se.'
-      );
-      return;
-    }
-
     setSaving(true);
     setFeedback(null);
 
@@ -286,11 +114,6 @@ export function App() {
         report?: ShiftReportDBRow;
         error?: string;
       };
-
-      if (response.status === 401) {
-        setProfile(null);
-        return;
-      }
 
       if (!response.ok) {
         showFeedback(
@@ -331,9 +154,8 @@ export function App() {
   };
 
   const handleResetConfirm = () => {
-    const defaults = getCallsignDefaults(profile);
     setForm({
-      ...INITIAL_FORM(defaults.liderServico, defaults.seniores),
+      ...INITIAL_FORM(),
       frotasForaServico: [],
       frotasHibernacao: [],
     });
@@ -386,30 +208,26 @@ export function App() {
     showFeedback('success', 'Modo de novo registro ativado. Ao salvar será criado um novo item.');
   };
 
-  if (profileLoading) {
-    // Carregamento inicial em segundo plano
-  }
-
   return (
     <>
       <div className="min-h-screen flex flex-col no-print">
         <header className="bg-emerald-950 text-white border-b border-emerald-800 sticky top-0 z-30 shadow-md">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-400 text-emerald-950 flex items-center justify-center font-bold shadow-xs shrink-0">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-400 text-emerald-950 flex items-center justify-center font-bold shadow-xs">
                 <ClipboardCheck className="w-6 h-6" />
               </div>
-              <div className="min-w-0">
-                <h1 className="text-sm sm:text-lg font-bold tracking-tight leading-tight truncate">
+              <div>
+                <h1 className="text-base sm:text-lg font-bold tracking-tight leading-tight">
                   Livro de Ocorrência Digital
                 </h1>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleOpenHistory}
+                onClick={() => setIsHistoryOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
               >
                 <History className="w-4 h-4 text-amber-400" />
@@ -439,7 +257,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-white border border-emerald-700 rounded-lg transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-white border border-emerald-700 rounded-lg transition cursor-pointer"
                 title="Imprimir ou Salvar PDF"
               >
                 <Printer className="w-4 h-4" />
@@ -467,25 +285,12 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setConfirmReset(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
                   title="Limpar formulário"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
               )}
-
-              <div className="pl-1 border-l border-emerald-800">
-                <UserProfileMenu
-                  profile={profile}
-                  loading={profileLoading}
-                  isGuest={isGuest}
-                  onProfileSaved={handleProfileSaved}
-                  onApplyCallsignToShift={handleApplyCallsignExplicitly}
-                  onSwitchToAuth={() => void handleLogout()}
-                  onLogout={handleLogout}
-                  onError={(msg) => showFeedback('error', msg)}
-                />
-              </div>
             </div>
           </div>
         </header>
@@ -861,7 +666,7 @@ export function App() {
               <div className="p-4 bg-slate-950 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => void handleSendToWhatsApp()}
+                  onClick={handleCopy}
                   className={`w-full py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-md ${
                     copied
                       ? 'bg-emerald-600 text-white'
@@ -871,12 +676,12 @@ export function App() {
                   {copied ? (
                     <>
                       <Check className="w-5 h-5" />
-                      Convertido e aberto no WhatsApp!
+                      Relatório Copiado! Pronto para colar
                     </>
                   ) : (
                     <>
-                      <MessageCircle className="w-5 h-5" />
-                      Enviar Relatório no WhatsApp
+                      <Copy className="w-5 h-5" />
+                      Copiar Relatório ({previewMode === 'whatsapp' ? 'WhatsApp' : 'Texto'})
                     </>
                   )}
                 </button>
