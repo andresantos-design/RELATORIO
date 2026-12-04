@@ -11,14 +11,17 @@ import {
   Loader2,
   Check,
   ChevronDown,
+  LogOut,
 } from 'lucide-react';
 import { UserProfile, UserProfileDBRow } from '../types/report';
+import { prepareSquareAvatarBlob } from '../utils/avatarImage';
 
 interface UserProfileMenuProps {
   profile: UserProfile | null;
   loading: boolean;
   onProfileSaved: (updated: UserProfile) => void;
   onApplyCallsignToShift: (profile: UserProfile) => void;
+  onLogout: () => Promise<void>;
   onError: (msg: string) => void;
 }
 
@@ -38,50 +41,6 @@ function getInitials(profile: UserProfile | null): string {
   return profile.nomeGuerra.trim().slice(0, 2).toUpperCase();
 }
 
-async function prepareSquareAvatarBlob(file: File): Promise<Blob> {
-  if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
-    return file;
-  }
-
-  try {
-    const bitmap = await createImageBitmap(file);
-    const size = 512;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      bitmap.close();
-      return file;
-    }
-
-    const minSide = Math.min(bitmap.width, bitmap.height);
-    const sx = (bitmap.width - minSide) / 2;
-    const sy = (bitmap.height - minSide) / 2;
-    ctx.drawImage(bitmap, sx, sy, minSide, minSide, 0, 0, size, size);
-    bitmap.close();
-
-    const webpBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/webp', 0.88)
-    );
-    if (webpBlob && webpBlob.size > 0 && webpBlob.type === 'image/webp') {
-      return webpBlob;
-    }
-
-    const jpegBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
-    );
-    if (jpegBlob && jpegBlob.size > 0) {
-      return jpegBlob;
-    }
-
-    return file;
-  } catch {
-    return file;
-  }
-}
-
 export function mapDBRowToProfile(row: UserProfileDBRow): UserProfile {
   return {
     id: row.id,
@@ -99,11 +58,13 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   loading,
   onProfileSaved,
   onApplyCallsignToShift,
+  onLogout,
   onError,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [imgLoadFailed, setImgLoadFailed] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const [draft, setDraft] = useState<UserProfile>({
     nome: '',
@@ -241,7 +202,6 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           method: 'POST',
           headers: {
             'Content-Type': pendingBlob.type || 'image/webp',
-            'x-previous-avatar': profile?.avatarUrl || '',
           },
           body: pendingBlob,
         });
@@ -269,7 +229,6 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id: draft.id,
           nome: draft.nome.trim(),
           sobrenome: draft.sobrenome.trim(),
           nomeGuerra: draft.nomeGuerra.trim(),
@@ -304,6 +263,16 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
       onError(msg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleLogoutClick = async () => {
+    setLoggingOut(true);
+    try {
+      await onLogout();
+      setIsExpanded(false);
+    } finally {
+      setLoggingOut(false);
     }
   };
 
@@ -417,30 +386,46 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
               </div>
             </div>
 
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={openEditModal}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-900 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                Editar Perfil
-              </button>
-
-              {profile?.nomeGuerra && (
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 space-y-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    onApplyCallsignToShift(profile);
-                    setIsExpanded(false);
-                  }}
-                  className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition cursor-pointer"
-                  title="Preencher este nome de guerra no relatório atual"
+                  onClick={openEditModal}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-900 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  Usar no Turno
+                  <Pencil className="w-3.5 h-3.5" />
+                  Editar Perfil
                 </button>
-              )}
+
+                {profile?.nomeGuerra && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyCallsignToShift(profile);
+                      setIsExpanded(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition cursor-pointer"
+                    title="Preencher este nome de guerra no relatório atual"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Usar no Turno
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={loggingOut}
+                onClick={() => void handleLogoutClick()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white hover:bg-red-50 text-red-700 border border-red-200 rounded-lg transition cursor-pointer disabled:opacity-60"
+              >
+                {loggingOut ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogOut className="w-3.5 h-3.5" />
+                )}
+                <span>{loggingOut ? 'Saindo...' : 'Sair (Logout)'}</span>
+              </button>
             </div>
           </div>
         )}
@@ -577,6 +562,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
                   </label>
                   <input
                     type="email"
+                    required
                     value={draft.email}
                     onChange={(e) =>
                       setDraft((prev) => ({ ...prev, email: e.target.value }))

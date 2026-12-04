@@ -5,6 +5,11 @@ export interface ServerEnv {
   SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
+export interface RequestMeta {
+  cookieHeader: string;
+  isHttps: boolean;
+}
+
 export interface FleetItemInput {
   id: string;
   prefixo: string;
@@ -28,19 +33,22 @@ export interface ParsedReportPayload {
   updated_at: string;
 }
 
-export interface ParsedProfilePayload {
+export interface SafeUserProfile {
+  id: string;
+  created_at: string;
+  updated_at: string;
   nome: string;
   sobrenome: string;
   nome_guerra: string;
   email: string;
   funcao: string;
   avatar_url: string;
-  updated_at: string;
 }
 
 export interface ApiResult {
   status: number;
   body: Record<string, unknown>;
+  setCookie?: string;
 }
 
 const UUID_REGEX =
@@ -49,6 +57,9 @@ const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AVATAR_BUCKET = 'avatars';
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const SESSION_COOKIE_NAME = 'lod_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+const PBKDF2_ITERATIONS = 100_000;
 
 export function cleanEnvValue(val: string | undefined): string {
   return (val || '').trim().replace(/^["']+|["']+$/g, '').trim();
@@ -124,6 +135,261 @@ function asBoundedString(val: unknown, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function fromHex(hex: string): Uint8Array | null {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function toArrayBuffer(view: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return copy.buffer;
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toArrayBuffer(salt),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+
+  const hashHex = toHex(new Uint8Array(derivedBits));
+  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toHex(salt)}$${hashHex}`;
+}
+
+async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') {
+    return false;
+  }
+
+  const iterations = Number(parts[1]);
+  const salt = fromHex(parts[2]);
+  const expected = fromHex(parts[3]);
+  if (!Number.isFinite(iterations) || iterations < 10_000 || !salt || !expected) {
+    return false;
+  }
+
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toArrayBuffer(salt),
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    expected.length * 8
+  );
+
+  return timingSafeEqualBytes(new Uint8Array(derivedBits), expected);
+}
+
+async function hashSessionToken(rawToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(rawToken)
+  );
+  return toHex(new Uint8Array(digest));
+}
+
+function generateSessionToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return toHex(bytes);
+}
+
+function parseCookieHeader(cookieHeader: string, name: string): string | null {
+  if (!cookieHeader) return null;
+  const cookies = cookieHeader.split(';');
+  for (const part of cookies) {
+    const eqIndex = part.indexOf('=');
+    if (eqIndex === -1) continue;
+    const key = part.slice(0, eqIndex).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(eqIndex + 1).trim());
+    }
+  }
+  return null;
+}
+
+function buildSessionCookie(rawToken: string | null, isHttps: boolean): string {
+  const sameSite = isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax';
+  if (!rawToken) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; ${sameSite}`;
+  }
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; ${sameSite}`;
+}
+
+function sanitizeUserRow(row: Record<string, unknown>): SafeUserProfile {
+  return {
+    id: String(row.id || ''),
+    created_at: String(row.created_at || ''),
+    updated_at: String(row.updated_at || ''),
+    nome: String(row.nome || ''),
+    sobrenome: String(row.sobrenome || ''),
+    nome_guerra: String(row.nome_guerra || ''),
+    email: String(row.email || ''),
+    funcao: String(row.funcao || ''),
+    avatar_url: String(row.avatar_url || ''),
+  };
+}
+
+function mapSchemaError(message: string): string {
+  if (
+    message.includes('user_profiles') ||
+    message.includes('user_sessions') ||
+    message.includes('password_hash')
+  ) {
+    return 'Estrutura de cadastro/sessão desatualizada no banco. Execute o script supabase/schema.sql completo no SQL Editor do Supabase.';
+  }
+  return message;
+}
+
+async function createSessionForUser(
+  client: SupabaseClient,
+  userId: string,
+  isHttps: boolean
+): Promise<{ cookie: string } | { error: string }> {
+  const rawToken = generateSessionToken();
+  const tokenHash = await hashSessionToken(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+
+  const { error } = await client.from('user_sessions').insert({
+    user_id: userId,
+    token_hash: tokenHash,
+    expires_at: expiresAt,
+  });
+
+  if (error) {
+    return { error: mapSchemaError(error.message) };
+  }
+
+  return { cookie: buildSessionCookie(rawToken, isHttps) };
+}
+
+async function resolveSessionUser(
+  client: SupabaseClient,
+  cookieHeader: string
+): Promise<{ user: SafeUserProfile | null; schemaError?: string }> {
+  const rawToken = parseCookieHeader(cookieHeader, SESSION_COOKIE_NAME);
+  if (!rawToken || !/^[0-9a-f]{64}$/i.test(rawToken)) {
+    return { user: null };
+  }
+
+  const tokenHash = await hashSessionToken(rawToken);
+  const { data: sessionRow, error: sessionError } = await client
+    .from('user_sessions')
+    .select('id, user_id, expires_at')
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+
+  if (sessionError) {
+    return { user: null, schemaError: mapSchemaError(sessionError.message) };
+  }
+
+  if (!sessionRow) {
+    return { user: null };
+  }
+
+  const expiresAtMs = new Date(String(sessionRow.expires_at)).getTime();
+  if (Number.isNaN(expiresAtMs) || expiresAtMs <= Date.now()) {
+    await client.from('user_sessions').delete().eq('id', sessionRow.id);
+    return { user: null };
+  }
+
+  const { data: userRow, error: userError } = await client
+    .from('user_profiles')
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+    .eq('id', sessionRow.user_id)
+    .maybeSingle();
+
+  if (userError) {
+    return { user: null, schemaError: mapSchemaError(userError.message) };
+  }
+
+  if (!userRow) {
+    return { user: null };
+  }
+
+  return { user: sanitizeUserRow(userRow as Record<string, unknown>) };
+}
+
+async function requireAuthenticatedUser(
+  env: ServerEnv,
+  meta: RequestMeta
+): Promise<
+  | { client: SupabaseClient; user: SafeUserProfile }
+  | { errorResult: ApiResult }
+> {
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin;
+
+  const resolved = await resolveSessionUser(admin.client, meta.cookieHeader);
+  if (resolved.schemaError) {
+    return {
+      errorResult: { status: 500, body: { error: resolved.schemaError } },
+    };
+  }
+
+  if (!resolved.user) {
+    return {
+      errorResult: {
+        status: 401,
+        body: { error: 'Sessão expirada ou não autenticada. Faça login novamente.' },
+      },
+    };
+  }
+
+  return { client: admin.client, user: resolved.user };
+}
+
 function sanitizeFleetList(input: unknown): FleetItemInput[] | null {
   if (!Array.isArray(input) || input.length > 100) {
     return null;
@@ -182,64 +448,21 @@ export function parseReportPayload(body: unknown): ParsedReportPayload | null {
   };
 }
 
-function parseProfilePayload(
-  body: unknown
-): { payload: ParsedProfilePayload; id?: string } | { error: string } {
-  if (!body || typeof body !== 'object') {
-    return { error: 'Dados de perfil inválidos.' };
+function validateAvatarUrl(avatarUrl: string): string | null {
+  if (!avatarUrl) return null;
+  const lower = avatarUrl.toLowerCase();
+  if (lower.startsWith('data:') || lower.includes(';base64,')) {
+    return 'Imagens em Base64 não são permitidas. Envie a foto como arquivo para armazenamento no Supabase Storage.';
   }
-
-  const b = body as Record<string, unknown>;
-  const idRaw = asBoundedString(b.id, 64);
-  if (idRaw && !UUID_REGEX.test(idRaw)) {
-    return { error: 'ID de perfil inválido.' };
-  }
-
-  const nome = asBoundedString(b.nome, 100);
-  const sobrenome = asBoundedString(b.sobrenome, 120);
-  const nomeGuerra = asBoundedString(b.nomeGuerra, 80);
-  const email = asBoundedString(b.email, 180);
-  const funcao = asBoundedString(b.funcao, 120);
-  const avatarUrl = asBoundedString(b.avatarUrl, 1000);
-
-  if (!nome && !nomeGuerra) {
-    return { error: 'Informe pelo menos o nome ou o nome de guerra do usuário.' };
-  }
-
-  if (email && !EMAIL_REGEX.test(email)) {
-    return { error: 'E-mail informado é inválido.' };
-  }
-
-  if (avatarUrl) {
-    const lower = avatarUrl.toLowerCase();
-    if (lower.startsWith('data:') || lower.includes(';base64,')) {
-      return {
-        error:
-          'Imagens em Base64 não são permitidas. Envie a foto como arquivo para armazenamento no Supabase Storage.',
-      };
+  try {
+    const parsed = new URL(avatarUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return 'URL do avatar deve usar protocolo HTTPS ou HTTP.';
     }
-    try {
-      const parsed = new URL(avatarUrl);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        return { error: 'URL do avatar deve usar protocolo HTTPS ou HTTP.' };
-      }
-    } catch {
-      return { error: 'URL da foto de perfil é inválida.' };
-    }
+  } catch {
+    return 'URL da foto de perfil é inválida.';
   }
-
-  return {
-    id: idRaw || undefined,
-    payload: {
-      nome,
-      sobrenome,
-      nome_guerra: nomeGuerra,
-      email,
-      funcao,
-      avatar_url: avatarUrl,
-      updated_at: new Date().toISOString(),
-    },
-  };
+  return null;
 }
 
 function detectImageType(
@@ -322,11 +545,198 @@ export function handleHealth(env: ServerEnv): ApiResult {
   };
 }
 
-export async function handleListReports(env: ServerEnv): Promise<ApiResult> {
+export async function handleAuthMe(
+  env: ServerEnv,
+  meta: RequestMeta
+): Promise<ApiResult> {
   const admin = getSupabaseAdminResult(env);
   if ('errorResult' in admin) return admin.errorResult;
 
-  const { data, error } = await admin.client
+  const resolved = await resolveSessionUser(admin.client, meta.cookieHeader);
+  if (resolved.schemaError) {
+    return { status: 500, body: { error: resolved.schemaError } };
+  }
+
+  return { status: 200, body: { user: resolved.user } };
+}
+
+export async function handleRegister(
+  env: ServerEnv,
+  meta: RequestMeta,
+  rawBody: unknown
+): Promise<ApiResult> {
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
+
+  if (!rawBody || typeof rawBody !== 'object') {
+    return { status: 400, body: { error: 'Dados de cadastro inválidos.' } };
+  }
+
+  const b = rawBody as Record<string, unknown>;
+  const nome = asBoundedString(b.nome, 100);
+  const sobrenome = asBoundedString(b.sobrenome, 120);
+  const nomeGuerra = asBoundedString(b.nomeGuerra, 80);
+  const email = asBoundedString(b.email, 180).toLowerCase();
+  const funcao = asBoundedString(b.funcao, 120);
+  const password = typeof b.password === 'string' ? b.password : '';
+
+  if (!nome || !nomeGuerra) {
+    return {
+      status: 400,
+      body: { error: 'Informe seu Nome e Nome de guerra para realizar o cadastro.' },
+    };
+  }
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return { status: 400, body: { error: 'Informe um e-mail válido.' } };
+  }
+
+  if (password.length < 6 || password.length > 128) {
+    return {
+      status: 400,
+      body: { error: 'A senha deve ter entre 6 e 128 caracteres.' },
+    };
+  }
+
+  const { data: existing, error: existingErr } = await admin.client
+    .from('user_profiles')
+    .select('id')
+    .eq('email', email)
+    .maybeSingle();
+
+  if (existingErr) {
+    return { status: 500, body: { error: mapSchemaError(existingErr.message) } };
+  }
+
+  if (existing) {
+    return {
+      status: 409,
+      body: { error: 'Já existe uma conta cadastrada com este e-mail.' },
+    };
+  }
+
+  const passwordHash = await hashPassword(password);
+  const nowIso = new Date().toISOString();
+
+  const { data: created, error: createErr } = await admin.client
+    .from('user_profiles')
+    .insert({
+      nome,
+      sobrenome,
+      nome_guerra: nomeGuerra,
+      email,
+      funcao,
+      avatar_url: '',
+      password_hash: passwordHash,
+      updated_at: nowIso,
+    })
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+    .single();
+
+  if (createErr) {
+    if (createErr.message.toLowerCase().includes('duplicate')) {
+      return {
+        status: 409,
+        body: { error: 'Já existe uma conta cadastrada com este e-mail.' },
+      };
+    }
+    return { status: 500, body: { error: mapSchemaError(createErr.message) } };
+  }
+
+  const user = sanitizeUserRow(created as Record<string, unknown>);
+  const session = await createSessionForUser(admin.client, user.id, meta.isHttps);
+  if ('error' in session) {
+    return { status: 500, body: { error: session.error } };
+  }
+
+  return {
+    status: 201,
+    body: { user },
+    setCookie: session.cookie,
+  };
+}
+
+export async function handleLogin(
+  env: ServerEnv,
+  meta: RequestMeta,
+  rawBody: unknown
+): Promise<ApiResult> {
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
+
+  if (!rawBody || typeof rawBody !== 'object') {
+    return { status: 400, body: { error: 'Dados de login inválidos.' } };
+  }
+
+  const b = rawBody as Record<string, unknown>;
+  const email = asBoundedString(b.email, 180).toLowerCase();
+  const password = typeof b.password === 'string' ? b.password : '';
+
+  if (!email || !password) {
+    return { status: 400, body: { error: 'Informe e-mail e senha.' } };
+  }
+
+  const { data: userRow, error: lookupErr } = await admin.client
+    .from('user_profiles')
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url, password_hash')
+    .ilike('email', email)
+    .limit(1)
+    .maybeSingle();
+
+  if (lookupErr) {
+    return { status: 500, body: { error: mapSchemaError(lookupErr.message) } };
+  }
+
+  const storedHash = String((userRow as Record<string, unknown> | null)?.password_hash || '');
+  if (!userRow || !storedHash) {
+    return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
+  }
+
+  const valid = await verifyPassword(password, storedHash);
+  if (!valid) {
+    return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
+  }
+
+  const user = sanitizeUserRow(userRow as Record<string, unknown>);
+  const session = await createSessionForUser(admin.client, user.id, meta.isHttps);
+  if ('error' in session) {
+    return { status: 500, body: { error: session.error } };
+  }
+
+  return {
+    status: 200,
+    body: { user },
+    setCookie: session.cookie,
+  };
+}
+
+export async function handleLogout(
+  env: ServerEnv,
+  meta: RequestMeta
+): Promise<ApiResult> {
+  const admin = getSupabaseAdminResult(env);
+  const rawToken = parseCookieHeader(meta.cookieHeader, SESSION_COOKIE_NAME);
+
+  if (!('errorResult' in admin) && rawToken && /^[0-9a-f]{64}$/i.test(rawToken)) {
+    const tokenHash = await hashSessionToken(rawToken);
+    await admin.client.from('user_sessions').delete().eq('token_hash', tokenHash);
+  }
+
+  return {
+    status: 200,
+    body: { loggedOut: true },
+    setCookie: buildSessionCookie(null, meta.isHttps),
+  };
+}
+
+export async function handleListReports(
+  env: ServerEnv,
+  meta: RequestMeta
+): Promise<ApiResult> {
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
+
+  const { data, error } = await auth.client
     .from('shift_reports')
     .select('*')
     .order('data_turno', { ascending: false })
@@ -342,19 +752,20 @@ export async function handleListReports(env: ServerEnv): Promise<ApiResult> {
 
 export async function handleCreateReport(
   env: ServerEnv,
+  meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
   const payload = parseReportPayload(rawBody);
   if (!payload) {
     return { status: 400, body: { error: 'Dados do relatório inválidos.' } };
   }
 
-  const { data, error } = await admin.client
+  const { data, error } = await auth.client
     .from('shift_reports')
-    .insert(payload)
+    .insert({ ...payload, user_id: auth.user.id })
     .select()
     .single();
 
@@ -367,11 +778,12 @@ export async function handleCreateReport(
 
 export async function handleUpdateReport(
   env: ServerEnv,
+  meta: RequestMeta,
   id: string,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
   if (!UUID_REGEX.test(id)) {
     return { status: 400, body: { error: 'ID de relatório inválido.' } };
@@ -382,7 +794,7 @@ export async function handleUpdateReport(
     return { status: 400, body: { error: 'Dados do relatório inválidos.' } };
   }
 
-  const { data, error } = await admin.client
+  const { data, error } = await auth.client
     .from('shift_reports')
     .update(payload)
     .eq('id', id)
@@ -402,16 +814,17 @@ export async function handleUpdateReport(
 
 export async function handleDeleteReport(
   env: ServerEnv,
+  meta: RequestMeta,
   id: string
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
   if (!UUID_REGEX.test(id)) {
     return { status: 400, body: { error: 'ID de relatório inválido.' } };
   }
 
-  const { data, error } = await admin.client
+  const { data, error } = await auth.client
     .from('shift_reports')
     .delete()
     .eq('id', id)
@@ -429,95 +842,91 @@ export async function handleDeleteReport(
   return { status: 200, body: { deleted: true, id: data.id } };
 }
 
-export async function handleGetProfile(env: ServerEnv): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+export async function handleGetProfile(
+  env: ServerEnv,
+  meta: RequestMeta
+): Promise<ApiResult> {
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
-  const { data, error } = await admin.client
-    .from('user_profiles')
-    .select('*')
-    .order('updated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    if (error.message.includes('user_profiles')) {
-      return {
-        status: 500,
-        body: {
-          error:
-            'Tabela user_profiles não encontrada. Execute o script supabase/schema.sql atualizado no Supabase.',
-        },
-      };
-    }
-    return { status: 500, body: { error: error.message } };
-  }
-
-  return { status: 200, body: { profile: data ?? null } };
+  return { status: 200, body: { profile: auth.user } };
 }
 
 export async function handleSaveProfile(
   env: ServerEnv,
+  meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
-  const parsed = parseProfilePayload(rawBody);
-  if ('error' in parsed) {
-    return { status: 400, body: { error: parsed.error } };
+  if (!rawBody || typeof rawBody !== 'object') {
+    return { status: 400, body: { error: 'Dados de perfil inválidos.' } };
   }
 
-  let targetId = parsed.id;
-  if (!targetId) {
-    const { data: existing } = await admin.client
-      .from('user_profiles')
-      .select('id')
-      .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (existing?.id) {
-      targetId = String(existing.id);
-    }
+  const b = rawBody as Record<string, unknown>;
+  const nome = asBoundedString(b.nome, 100);
+  const sobrenome = asBoundedString(b.sobrenome, 120);
+  const nomeGuerra = asBoundedString(b.nomeGuerra, 80);
+  const email = asBoundedString(b.email, 180).toLowerCase();
+  const funcao = asBoundedString(b.funcao, 120);
+  const avatarUrl = asBoundedString(b.avatarUrl, 1000);
+
+  if (!nome && !nomeGuerra) {
+    return {
+      status: 400,
+      body: { error: 'Informe pelo menos o nome ou o nome de guerra do usuário.' },
+    };
   }
 
-  if (targetId) {
-    const { data, error } = await admin.client
-      .from('user_profiles')
-      .update(parsed.payload)
-      .eq('id', targetId)
-      .select()
-      .maybeSingle();
-
-    if (error) {
-      return { status: 500, body: { error: error.message } };
-    }
-    if (data) {
-      return { status: 200, body: { profile: data } };
-    }
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return { status: 400, body: { error: 'E-mail informado é inválido.' } };
   }
 
-  const { data, error } = await admin.client
+  const avatarError = validateAvatarUrl(avatarUrl);
+  if (avatarError) {
+    return { status: 400, body: { error: avatarError } };
+  }
+
+  const { data, error } = await auth.client
     .from('user_profiles')
-    .insert(parsed.payload)
-    .select()
+    .update({
+      nome,
+      sobrenome,
+      nome_guerra: nomeGuerra,
+      email,
+      funcao,
+      avatar_url: avatarUrl,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', auth.user.id)
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
     .single();
 
   if (error) {
-    return { status: 500, body: { error: error.message } };
+    if (error.message.toLowerCase().includes('duplicate')) {
+      return {
+        status: 409,
+        body: { error: 'Este e-mail já está em uso por outro usuário.' },
+      };
+    }
+    return { status: 500, body: { error: mapSchemaError(error.message) } };
   }
 
-  return { status: 201, body: { profile: data } };
+  return {
+    status: 200,
+    body: { profile: sanitizeUserRow(data as Record<string, unknown>) },
+  };
 }
 
 export async function handleUploadAvatar(
   env: ServerEnv,
+  meta: RequestMeta,
   contentType: string,
-  bytes: Uint8Array,
-  previousAvatarUrl = ''
+  bytes: Uint8Array
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
+  const auth = await requireAuthenticatedUser(env, meta);
+  if ('errorResult' in auth) return auth.errorResult;
 
   if (!bytes || bytes.length === 0) {
     return { status: 400, body: { error: 'Arquivo de imagem vazio.' } };
@@ -538,10 +947,9 @@ export async function handleUploadAvatar(
     };
   }
 
-  // Garante existência do bucket público no Supabase Storage
-  const { error: bucketCheckError } = await admin.client.storage.getBucket(AVATAR_BUCKET);
+  const { error: bucketCheckError } = await auth.client.storage.getBucket(AVATAR_BUCKET);
   if (bucketCheckError) {
-    const { error: createBucketError } = await admin.client.storage.createBucket(
+    const { error: createBucketError } = await auth.client.storage.createBucket(
       AVATAR_BUCKET,
       {
         public: true,
@@ -562,8 +970,8 @@ export async function handleUploadAvatar(
     }
   }
 
-  const fileName = `avatar-${crypto.randomUUID()}.${imageType.ext}`;
-  const { error: uploadError } = await admin.client.storage
+  const fileName = `avatar-${auth.user.id}-${crypto.randomUUID()}.${imageType.ext}`;
+  const { error: uploadError } = await auth.client.storage
     .from(AVATAR_BUCKET)
     .upload(fileName, bytes, {
       contentType: imageType.mime,
@@ -575,12 +983,12 @@ export async function handleUploadAvatar(
     return { status: 500, body: { error: uploadError.message } };
   }
 
-  const oldFileName = extractBucketFileName(previousAvatarUrl);
+  const oldFileName = extractBucketFileName(auth.user.avatar_url);
   if (oldFileName && oldFileName !== fileName) {
-    await admin.client.storage.from(AVATAR_BUCKET).remove([oldFileName]);
+    await auth.client.storage.from(AVATAR_BUCKET).remove([oldFileName]);
   }
 
-  const { data: publicUrlData } = admin.client.storage
+  const { data: publicUrlData } = auth.client.storage
     .from(AVATAR_BUCKET)
     .getPublicUrl(fileName);
 

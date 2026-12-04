@@ -38,6 +38,7 @@ import {
   UserProfileMenu,
   mapDBRowToProfile,
 } from './components/UserProfileMenu';
+import { AuthGate } from './components/AuthGate';
 
 const INITIAL_FORM = (defaultLeader = '', defaultSeniores = ''): ShiftReportForm => ({
   periodo: detectCurrentShift(),
@@ -125,32 +126,52 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const loadProfile = async () => {
+    const loadSession = async () => {
       try {
-        const res = await fetch('/api/profile');
+        const res = await fetch('/api/auth/me');
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('application/json')) {
           return;
         }
         const data = (await res.json().catch(() => ({}))) as {
-          profile?: UserProfileDBRow | null;
+          user?: UserProfileDBRow | null;
         };
-        if (active && data.profile) {
-          const loaded = mapDBRowToProfile(data.profile);
+        if (active && data.user) {
+          const loaded = mapDBRowToProfile(data.user);
           setProfile(loaded);
           applyCallsignToForm(loaded);
         }
       } catch {
-        // Silencioso no carregamento inicial caso o perfil ainda não tenha sido criado
+        // Silencioso caso a sessão ainda não exista
       } finally {
         if (active) setProfileLoading(false);
       }
     };
-    void loadProfile();
+    void loadSession();
     return () => {
       active = false;
     };
   }, []);
+
+  const handleAuthenticated = (authenticatedProfile: UserProfile) => {
+    setProfile(authenticatedProfile);
+    const defaults = getCallsignDefaults(authenticatedProfile);
+    setForm(INITIAL_FORM(defaults.liderServico, defaults.seniores));
+    setFeedback(null);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Limpa estado local mesmo em caso de queda de rede
+    }
+    setIsHistoryOpen(false);
+    setConfirmReset(false);
+    setFeedback(null);
+    setProfile(null);
+    setForm(INITIAL_FORM());
+  };
 
   const handleProfileSaved = (updated: UserProfile) => {
     const previousCallsign = profile?.nomeGuerra.trim() || '';
@@ -227,6 +248,11 @@ export function App() {
         report?: ShiftReportDBRow;
         error?: string;
       };
+
+      if (response.status === 401) {
+        setProfile(null);
+        return;
+      }
 
       if (!response.ok) {
         showFeedback(
@@ -322,6 +348,21 @@ export function App() {
     showFeedback('success', 'Modo de novo registro ativado. Ao salvar será criado um novo item.');
   };
 
+  if (profileLoading) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3 text-slate-600">
+          <Loader2 className="w-8 h-8 animate-spin text-emerald-700" />
+          <span className="text-sm font-medium">Verificando sessão...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return <AuthGate onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <>
       <div className="min-h-screen flex flex-col no-print">
@@ -412,6 +453,7 @@ export function App() {
                   loading={profileLoading}
                   onProfileSaved={handleProfileSaved}
                   onApplyCallsignToShift={handleApplyCallsignExplicitly}
+                  onLogout={handleLogout}
                   onError={(msg) => showFeedback('error', msg)}
                 />
               </div>

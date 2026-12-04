@@ -1,12 +1,18 @@
 import {
+  handleAuthMe,
   handleCreateReport,
   handleDeleteReport,
   handleGetProfile,
   handleHealth,
   handleListReports,
+  handleLogin,
+  handleLogout,
+  handleRegister,
   handleSaveProfile,
   handleUpdateReport,
   handleUploadAvatar,
+  type ApiResult,
+  type RequestMeta,
   type ServerEnv,
 } from './server/reportsApi';
 
@@ -18,13 +24,26 @@ export interface WorkerEnv extends ServerEnv {
   ASSETS: AssetsFetcher;
 }
 
-function jsonResponse(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    },
+function getRequestMeta(request: Request, url: URL): RequestMeta {
+  const forwardedProto = (request.headers.get('x-forwarded-proto') || '').toLowerCase();
+  const isHttps = url.protocol === 'https:' || forwardedProto.includes('https');
+  return {
+    cookieHeader: request.headers.get('cookie') || '',
+    isHttps,
+  };
+}
+
+function toWorkerResponse(result: ApiResult): Response {
+  const headers = new Headers({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  if (result.setCookie) {
+    headers.set('Set-Cookie', result.setCookie);
+  }
+  return new Response(JSON.stringify(result.body), {
+    status: result.status,
+    headers,
   });
 }
 
@@ -32,16 +51,43 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const meta = getRequestMeta(request, url);
 
   if (path === '/api/health' && method === 'GET') {
-    const result = handleHealth(env);
-    return jsonResponse(result.status, result.body);
+    return toWorkerResponse(handleHealth(env));
+  }
+
+  if (path === '/api/auth/me' && method === 'GET') {
+    return toWorkerResponse(await handleAuthMe(env, meta));
+  }
+
+  if (path === '/api/auth/register' && method === 'POST') {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return toWorkerResponse({ status: 400, body: { error: 'Corpo JSON inválido.' } });
+    }
+    return toWorkerResponse(await handleRegister(env, meta, body));
+  }
+
+  if (path === '/api/auth/login' && method === 'POST') {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return toWorkerResponse({ status: 400, body: { error: 'Corpo JSON inválido.' } });
+    }
+    return toWorkerResponse(await handleLogin(env, meta, body));
+  }
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return toWorkerResponse(await handleLogout(env, meta));
   }
 
   if (path === '/api/profile') {
     if (method === 'GET') {
-      const result = await handleGetProfile(env);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleGetProfile(env, meta));
     }
 
     if (method === 'PUT') {
@@ -49,36 +95,29 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       try {
         body = await request.json();
       } catch {
-        return jsonResponse(400, { error: 'Corpo JSON inválido.' });
+        return toWorkerResponse({ status: 400, body: { error: 'Corpo JSON inválido.' } });
       }
-      const result = await handleSaveProfile(env, body);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleSaveProfile(env, meta, body));
     }
 
-    return jsonResponse(405, { error: 'Método não permitido.' });
+    return toWorkerResponse({ status: 405, body: { error: 'Método não permitido.' } });
   }
 
   if (path === '/api/profile/avatar') {
     if (method === 'POST') {
       const contentType = request.headers.get('content-type') || '';
-      const previousAvatar = request.headers.get('x-previous-avatar') || '';
       const bytes = new Uint8Array(await request.arrayBuffer());
-      const result = await handleUploadAvatar(
-        env,
-        contentType,
-        bytes,
-        previousAvatar
+      return toWorkerResponse(
+        await handleUploadAvatar(env, meta, contentType, bytes)
       );
-      return jsonResponse(result.status, result.body);
     }
 
-    return jsonResponse(405, { error: 'Método não permitido.' });
+    return toWorkerResponse({ status: 405, body: { error: 'Método não permitido.' } });
   }
 
   if (path === '/api/reports') {
     if (method === 'GET') {
-      const result = await handleListReports(env);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleListReports(env, meta));
     }
 
     if (method === 'POST') {
@@ -86,13 +125,12 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       try {
         body = await request.json();
       } catch {
-        return jsonResponse(400, { error: 'Corpo JSON inválido.' });
+        return toWorkerResponse({ status: 400, body: { error: 'Corpo JSON inválido.' } });
       }
-      const result = await handleCreateReport(env, body);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleCreateReport(env, meta, body));
     }
 
-    return jsonResponse(405, { error: 'Método não permitido.' });
+    return toWorkerResponse({ status: 405, body: { error: 'Método não permitido.' } });
   }
 
   const reportByIdMatch = path.match(/^\/api\/reports\/([^/]+)$/);
@@ -104,21 +142,19 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       try {
         body = await request.json();
       } catch {
-        return jsonResponse(400, { error: 'Corpo JSON inválido.' });
+        return toWorkerResponse({ status: 400, body: { error: 'Corpo JSON inválido.' } });
       }
-      const result = await handleUpdateReport(env, id, body);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleUpdateReport(env, meta, id, body));
     }
 
     if (method === 'DELETE') {
-      const result = await handleDeleteReport(env, id);
-      return jsonResponse(result.status, result.body);
+      return toWorkerResponse(await handleDeleteReport(env, meta, id));
     }
 
-    return jsonResponse(405, { error: 'Método não permitido.' });
+    return toWorkerResponse({ status: 405, body: { error: 'Método não permitido.' } });
   }
 
-  return jsonResponse(404, { error: 'Rota da API não encontrada.' });
+  return toWorkerResponse({ status: 404, body: { error: 'Rota da API não encontrada.' } });
 }
 
 export default {

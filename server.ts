@@ -3,14 +3,20 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import {
+  handleAuthMe,
   handleCreateReport,
   handleDeleteReport,
   handleGetProfile,
   handleHealth,
   handleListReports,
+  handleLogin,
+  handleLogout,
+  handleRegister,
   handleSaveProfile,
   handleUpdateReport,
   handleUploadAvatar,
+  type ApiResult,
+  type RequestMeta,
   type ServerEnv,
 } from './src/server/reportsApi.ts';
 
@@ -19,6 +25,22 @@ function getProcessEnv(): ServerEnv {
     SUPABASE_URL: process.env.SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
   };
+}
+
+function getRequestMeta(req: Request): RequestMeta {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = req.secure || forwardedProto.includes('https');
+  return {
+    cookieHeader: String(req.headers.cookie || ''),
+    isHttps,
+  };
+}
+
+function sendApiResult(res: Response, result: ApiResult): void {
+  if (result.setCookie) {
+    res.setHeader('Set-Cookie', result.setCookie);
+  }
+  res.status(result.status).json(result.body);
 }
 
 async function startServer() {
@@ -41,56 +63,85 @@ async function startServer() {
         : new Uint8Array(0);
       const result = await handleUploadAvatar(
         getProcessEnv(),
+        getRequestMeta(req),
         String(req.headers['content-type'] || ''),
-        bytes,
-        String(req.headers['x-previous-avatar'] || '')
+        bytes
       );
-      res.status(result.status).json(result.body);
+      sendApiResult(res, result);
     }
   );
 
   app.use(express.json({ limit: '256kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const result = handleHealth(getProcessEnv());
-    res.status(result.status).json(result.body);
+    sendApiResult(res, handleHealth(getProcessEnv()));
   });
 
-  app.get('/api/reports', async (_req: Request, res: Response) => {
-    const result = await handleListReports(getProcessEnv());
-    res.status(result.status).json(result.body);
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    sendApiResult(res, await handleAuthMe(getProcessEnv(), getRequestMeta(req)));
+  });
+
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    sendApiResult(
+      res,
+      await handleRegister(getProcessEnv(), getRequestMeta(req), req.body)
+    );
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    sendApiResult(
+      res,
+      await handleLogin(getProcessEnv(), getRequestMeta(req), req.body)
+    );
+  });
+
+  app.post('/api/auth/logout', async (req: Request, res: Response) => {
+    sendApiResult(res, await handleLogout(getProcessEnv(), getRequestMeta(req)));
+  });
+
+  app.get('/api/reports', async (req: Request, res: Response) => {
+    sendApiResult(res, await handleListReports(getProcessEnv(), getRequestMeta(req)));
   });
 
   app.post('/api/reports', async (req: Request, res: Response) => {
-    const result = await handleCreateReport(getProcessEnv(), req.body);
-    res.status(result.status).json(result.body);
+    sendApiResult(
+      res,
+      await handleCreateReport(getProcessEnv(), getRequestMeta(req), req.body)
+    );
   });
 
   app.put('/api/reports/:id', async (req: Request, res: Response) => {
-    const result = await handleUpdateReport(
-      getProcessEnv(),
-      String(req.params.id || ''),
-      req.body
+    sendApiResult(
+      res,
+      await handleUpdateReport(
+        getProcessEnv(),
+        getRequestMeta(req),
+        String(req.params.id || ''),
+        req.body
+      )
     );
-    res.status(result.status).json(result.body);
   });
 
   app.delete('/api/reports/:id', async (req: Request, res: Response) => {
-    const result = await handleDeleteReport(
-      getProcessEnv(),
-      String(req.params.id || '')
+    sendApiResult(
+      res,
+      await handleDeleteReport(
+        getProcessEnv(),
+        getRequestMeta(req),
+        String(req.params.id || '')
+      )
     );
-    res.status(result.status).json(result.body);
   });
 
-  app.get('/api/profile', async (_req: Request, res: Response) => {
-    const result = await handleGetProfile(getProcessEnv());
-    res.status(result.status).json(result.body);
+  app.get('/api/profile', async (req: Request, res: Response) => {
+    sendApiResult(res, await handleGetProfile(getProcessEnv(), getRequestMeta(req)));
   });
 
   app.put('/api/profile', async (req: Request, res: Response) => {
-    const result = await handleSaveProfile(getProcessEnv(), req.body);
-    res.status(result.status).json(result.body);
+    sendApiResult(
+      res,
+      await handleSaveProfile(getProcessEnv(), getRequestMeta(req), req.body)
+    );
   });
 
   app.use('/api', (_req: Request, res: Response) => {
