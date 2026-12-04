@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ClipboardCheck,
-  Copy,
+  MessageCircle,
   Check,
   Save,
   History,
@@ -176,17 +176,24 @@ export function App() {
     );
   };
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(formattedOutput);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
-      showFeedback(
-        'error',
-        'Não foi possível copiar automaticamente. Selecione o texto na pré-visualização.'
-      );
+  const handleSendToWhatsApp = () => {
+    const whatsappText = generateFormattedReport(form, 'whatsapp');
+    const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
+
+    const link = document.createElement('a');
+    link.href = whatsappUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(whatsappText).catch(() => undefined);
     }
+
+    setCopied(true);
+    setTimeout(() => setCopied(false), 3000);
   };
 
   const handleSaveReport = async (forceCreateNew = false) => {
@@ -783,7 +790,7 @@ export function App() {
               <div className="p-4 bg-slate-950 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={handleCopy}
+                  onClick={() => void handleSendToWhatsApp()}
                   className={`w-full py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-md ${
                     copied
                       ? 'bg-emerald-600 text-white'
@@ -793,12 +800,12 @@ export function App() {
                   {copied ? (
                     <>
                       <Check className="w-5 h-5" />
-                      Relatório Copiado! Pronto para colar
+                      Convertido e aberto no WhatsApp!
                     </>
                   ) : (
                     <>
-                      <Copy className="w-5 h-5" />
-                      Copiar Relatório ({previewMode === 'whatsapp' ? 'WhatsApp' : 'Texto'})
+                      <MessageCircle className="w-5 h-5" />
+                      Enviar Relatório no WhatsApp
                     </>
                   )}
                 </button>
