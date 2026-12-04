@@ -6,6 +6,7 @@ export interface FleetItem {
 
 export interface ShiftReportForm {
   id?: string;
+  numeroRegistro?: number;
   periodo: string;
   dataTurno: string;
   seniores: string;
@@ -23,6 +24,7 @@ export interface ShiftReportForm {
 
 export interface ShiftReportDBRow {
   id: string;
+  numero_registro?: number;
   created_at: string;
   updated_at: string;
   periodo: string;

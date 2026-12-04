@@ -18,6 +18,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ form }) => {
           </h1>
           <p className="text-xs text-gray-600">
             Registro Oficial de Passagem de Turno
+            {form.numeroRegistro ? ` • Registro #${form.numeroRegistro}` : ''}
           </p>
         </div>
         <div className="text-right text-xs text-gray-600">

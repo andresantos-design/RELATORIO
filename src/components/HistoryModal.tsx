@@ -3,12 +3,14 @@ import {
   X,
   Search,
   Trash2,
-  FileDown,
+  Pencil,
   Truck,
   Loader2,
   Calendar,
   User,
   RefreshCw,
+  CopyPlus,
+  Clock,
 } from 'lucide-react';
 import { ShiftReportDBRow, ShiftReportForm } from '../types/report';
 import { formatDateBR } from '../utils/formatReport';
@@ -17,6 +19,7 @@ interface HistoryModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoadFull: (report: ShiftReportForm) => void;
+  onLoadAsNew: (report: ShiftReportForm) => void;
   onLoadFleetsOnly: (report: ShiftReportForm) => void;
 }
 
@@ -24,18 +27,30 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   isOpen,
   onClose,
   onLoadFull,
+  onLoadAsNew,
   onLoadFleetsOnly,
 }) => {
   const [reports, setReports] = useState<ShiftReportDBRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const fetchReports = async () => {
     setLoading(true);
     setErrorMsg(null);
+    setConfirmDeleteId(null);
     try {
       const response = await fetch('/api/reports');
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setErrorMsg(
+          'A rota /api/reports não retornou JSON. Verifique se o Worker e os secrets estão ativos.'
+        );
+        return;
+      }
+
       const result = (await response.json().catch(() => ({}))) as {
         reports?: ShiftReportDBRow[];
         error?: string;
@@ -60,9 +75,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   }, [isOpen]);
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Deseja excluir permanentemente este relatório do banco de dados?')) {
-      return;
-    }
+    setDeletingId(id);
+    setErrorMsg(null);
 
     try {
       const response = await fetch(`/api/reports/${encodeURIComponent(id)}`, {
@@ -71,25 +85,29 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       const result = (await response.json().catch(() => ({}))) as { error?: string };
 
       if (!response.ok) {
-        alert(`Erro ao excluir: ${result.error || response.statusText}`);
+        setErrorMsg(`Erro ao excluir: ${result.error || response.statusText}`);
         return;
       }
 
       setReports((prev) => prev.filter((r) => r.id !== id));
+      setConfirmDeleteId(null);
     } catch {
-      alert('Falha de rede ao excluir o relatório.');
+      setErrorMsg('Falha de rede ao excluir o relatório.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
   const mapRowToForm = (row: ShiftReportDBRow): ShiftReportForm => ({
     id: row.id,
+    numeroRegistro: row.numero_registro,
     periodo: row.periodo,
     dataTurno: row.data_turno,
     seniores: row.seniores || '',
     ptsEmitidas: row.pts_emitidas || '0',
-    teveVazamento: row.teve_vazamento,
+    teveVazamento: Boolean(row.teve_vazamento),
     detalheVazamento: row.detalhe_vazamento || '',
-    usouMantas: row.usou_mantas,
+    usouMantas: Boolean(row.usou_mantas),
     detalheMantas: row.detalhe_mantas || '',
     ocorrenciaTurno: row.ocorrencia_turno || '',
     frotasForaServico: Array.isArray(row.frotas_fora_servico)
@@ -102,15 +120,28 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     liderServico: row.lider_servico || '',
   });
 
+  const formatCreatedTime = (iso: string): string => {
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return parsed.toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
   if (!isOpen) return null;
 
   const filtered = reports.filter((r) => {
-    const q = searchTerm.toLowerCase();
+    const q = searchTerm.toLowerCase().trim();
+    if (!q) return true;
+    const registroStr = r.numero_registro ? `#${r.numero_registro}` : '';
     return (
+      registroStr.includes(q) ||
       r.periodo.toLowerCase().includes(q) ||
       formatDateBR(r.data_turno).includes(q) ||
       (r.lider_servico || '').toLowerCase().includes(q) ||
-      (r.seniores || '').toLowerCase().includes(q)
+      (r.seniores || '').toLowerCase().includes(q) ||
+      (r.ocorrencia_turno || '').toLowerCase().includes(q)
     );
   });
 
@@ -120,10 +151,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Histórico de Turnos (Supabase)
+              Histórico de Turnos ({reports.length})
             </h2>
             <p className="text-xs text-slate-500">
-              Carregue um relatório completo ou importe apenas o status das frotas para passagem de turno.
+              Todos os registros ficam preservados individualmente. Importe frotas, duplique como novo ou edite um registro específico.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -152,95 +183,149 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filtrar por data, período, líder de serviço ou sênior..."
+              placeholder="Filtrar por #registro, data, período, líder, sênior ou ocorrência..."
               className="w-full pl-9 pr-4 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-3">
+          {errorMsg && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
+              {errorMsg}
+            </div>
+          )}
+
           {loading ? (
             <div className="flex flex-col items-center justify-center py-12 text-slate-500">
               <Loader2 className="w-8 h-8 animate-spin text-emerald-700 mb-2" />
               <span className="text-sm">Sincronizando relatórios via servidor...</span>
-            </div>
-          ) : errorMsg ? (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
-              {errorMsg}
             </div>
           ) : filtered.length === 0 ? (
             <div className="text-center py-12 text-slate-400 text-sm">
               Nenhum relatório encontrado no banco de dados.
             </div>
           ) : (
-            filtered.map((row) => (
-              <div
-                key={row.id}
-                className="border border-slate-200 rounded-xl p-4 hover:border-emerald-400 transition bg-white shadow-2xs"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md bg-emerald-900 text-white">
-                        <Calendar className="w-3 h-3" />
-                        {formatDateBR(row.data_turno)}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-md">
-                        {row.periodo}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-1">
-                      <span className="inline-flex items-center gap-1">
-                        <User className="w-3.5 h-3.5 text-slate-400" />
-                        Líder: <strong>{row.lider_servico || 'Não informado'}</strong>
-                      </span>
-                      <span>
-                        Fora de serviço:{' '}
-                        <strong>{row.frotas_fora_servico?.length || 0}</strong>
-                      </span>
-                      <span>
-                        Hibernação:{' '}
-                        <strong>{row.frotas_hibernacao?.length || 0}</strong>
-                      </span>
-                    </div>
-                  </div>
+            filtered.map((row) => {
+              const createdTime = formatCreatedTime(row.created_at);
+              const isConfirmingDelete = confirmDeleteId === row.id;
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onLoadFleetsOnly(mapRowToForm(row));
-                        onClose();
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg transition cursor-pointer"
-                      title="Mantém data/turno atuais e importa apenas a lista de frotas"
-                    >
-                      <Truck className="w-3.5 h-3.5" />
-                      Só Frotas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onLoadFull(mapRowToForm(row));
-                        onClose();
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
-                    >
-                      <FileDown className="w-3.5 h-3.5" />
-                      Abrir Tudo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(row.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
-                      title="Excluir registro"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+              return (
+                <div
+                  key={row.id}
+                  className="border border-slate-200 rounded-xl p-4 hover:border-emerald-400 transition bg-white shadow-2xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {row.numero_registro !== undefined && (
+                          <span className="text-xs font-mono-report font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
+                            #{row.numero_registro}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md bg-emerald-900 text-white">
+                          <Calendar className="w-3 h-3" />
+                          {formatDateBR(row.data_turno)}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-md">
+                          {row.periodo}
+                        </span>
+                        {createdTime && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                            <Clock className="w-3 h-3" />
+                            {createdTime}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-1">
+                        <span className="inline-flex items-center gap-1">
+                          <User className="w-3.5 h-3.5 text-slate-400" />
+                          Líder: <strong>{row.lider_servico || 'Não informado'}</strong>
+                        </span>
+                        <span>
+                          Fora de serviço:{' '}
+                          <strong>{row.frotas_fora_servico?.length || 0}</strong>
+                        </span>
+                        <span>
+                          Hibernação:{' '}
+                          <strong>{row.frotas_hibernacao?.length || 0}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLoadFleetsOnly(mapRowToForm(row));
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg transition cursor-pointer"
+                        title="Mantém data/turno atuais e importa apenas a lista de frotas"
+                      >
+                        <Truck className="w-3.5 h-3.5" />
+                        Só Frotas
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLoadAsNew(mapRowToForm(row));
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg transition cursor-pointer"
+                        title="Copia todos os dados para criar um novo registro sem alterar este"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5" />
+                        Usar Base
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLoadFull(mapRowToForm(row));
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg transition cursor-pointer"
+                        title="Abre este registro específico para edição"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                          <button
+                            type="button"
+                            disabled={deletingId === row.id}
+                            onClick={() => void handleDelete(row.id)}
+                            className="text-xs font-bold text-white bg-red-600 hover:bg-red-700 px-2 py-0.5 rounded cursor-pointer disabled:opacity-60"
+                          >
+                            {deletingId === row.id ? '...' : 'Confirmar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="text-xs text-slate-600 hover:text-slate-900 px-1 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(row.id)}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                          title="Excluir registro"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

@@ -12,13 +12,18 @@ import {
   FileText,
   Clock,
   CloudCheck,
+  AlertCircle,
   Loader2,
+  FilePlus2,
+  Pencil,
+  X,
 } from 'lucide-react';
-import { ShiftReportForm } from './types/report';
+import { ShiftReportDBRow, ShiftReportForm } from './types/report';
 import {
   SHIFT_OPTIONS,
   detectCurrentShift,
   getTodayISO,
+  formatDateBR,
   generateFormattedReport,
 } from './utils/formatReport';
 import { FleetListManager } from './components/FleetListManager';
@@ -41,15 +46,29 @@ const INITIAL_FORM = (): ShiftReportForm => ({
   liderServico: '',
 });
 
+interface FeedbackBanner {
+  type: 'success' | 'error';
+  message: string;
+}
+
 export function App() {
   const [form, setForm] = useState<ShiftReportForm>(INITIAL_FORM);
   const [previewMode, setPreviewMode] = useState<'whatsapp' | 'plain'>('whatsapp');
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   const formattedOutput = generateFormattedReport(form, previewMode);
+  const isEditingExisting = Boolean(form.id);
+
+  const showFeedback = (type: 'success' | 'error', message: string) => {
+    setFeedback({ type, message });
+    setTimeout(() => {
+      setFeedback((curr) => (curr?.message === message ? null : curr));
+    }, 4500);
+  };
 
   const handleCopy = async () => {
     try {
@@ -57,65 +76,98 @@ export function App() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
-      alert('Não foi possível copiar automaticamente. Selecione o texto na pré-visualização.');
+      showFeedback(
+        'error',
+        'Não foi possível copiar automaticamente. Selecione o texto na pré-visualização.'
+      );
     }
   };
 
-  const handleSaveReport = async () => {
+  const handleSaveReport = async (forceCreateNew = false) => {
     setSaving(true);
-    setSavedToast(null);
+    setFeedback(null);
+
+    const shouldUpdate = Boolean(form.id) && !forceCreateNew;
+    const endpoint = shouldUpdate ? `/api/reports/${encodeURIComponent(form.id!)}` : '/api/reports';
+    const method = shouldUpdate ? 'PUT' : 'POST';
+
+    // Nunca envia id/numeroRegistro no POST para garantir criação de novo registro único
+    const { id: _id, numeroRegistro: _num, ...cleanPayload } = form;
 
     try {
-      const endpoint = form.id ? `/api/reports/${form.id}` : '/api/reports';
-      const method = form.id ? 'PUT' : 'POST';
       const response = await fetch(endpoint, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify(cleanPayload),
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        showFeedback(
+          'error',
+          'A rota /api/reports não retornou JSON. Verifique o Worker e os secrets no servidor.'
+        );
+        return;
+      }
+
       const result = (await response.json().catch(() => ({}))) as {
-        report?: { id?: string };
+        report?: ShiftReportDBRow;
         error?: string;
       };
 
       if (!response.ok) {
-        alert(`Falha ao salvar no banco de dados: ${result.error || response.statusText}`);
+        showFeedback(
+          'error',
+          `Falha ao salvar no banco de dados: ${result.error || response.statusText}`
+        );
         return;
       }
 
-      if (result.report?.id) {
-        setForm((prev) => ({ ...prev, id: result.report!.id }));
-      }
+      const savedNum = result.report?.numero_registro;
+      const numLabel = savedNum ? ` #${savedNum}` : '';
 
-      setSavedToast('Relatório salvo no Supabase com sucesso!');
-      setTimeout(() => setSavedToast(null), 3500);
+      if (shouldUpdate) {
+        setForm((prev) => ({
+          ...prev,
+          id: result.report?.id ?? prev.id,
+          numeroRegistro: result.report?.numero_registro ?? prev.numeroRegistro,
+        }));
+        showFeedback('success', `Registro${numLabel} atualizado no Supabase com sucesso!`);
+      } else {
+        // Mantém em modo de novo registro (id undefined) para que próximos salvamentos
+        // criem novos registros sem nunca sobrescrever o registro recém-salvo.
+        setForm((prev) => ({
+          ...prev,
+          id: undefined,
+          numeroRegistro: undefined,
+        }));
+        showFeedback(
+          'success',
+          `Novo registro${numLabel} salvo no Supabase! Próximo salvamento criará outro registro.`
+        );
+      }
     } catch {
-      alert('Não foi possível conectar ao servidor para salvar o relatório.');
+      showFeedback('error', 'Não foi possível conectar ao servidor para salvar o relatório.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleOpenHistory = () => {
-    setIsHistoryOpen(true);
-  };
-
-  const handleReset = () => {
-    if (!window.confirm('Deseja iniciar um novo relatório limpo para o turno atual?')) {
-      return;
-    }
+  const handleResetConfirm = () => {
     setForm({
       ...INITIAL_FORM(),
       frotasForaServico: [],
       frotasHibernacao: [],
     });
+    setConfirmReset(false);
+    showFeedback('success', 'Formulário limpo para um novo turno.');
   };
 
   const handleLoadFleetsOnly = (historical: ShiftReportForm) => {
     setForm((prev) => ({
       ...prev,
       id: undefined,
+      numeroRegistro: undefined,
       frotasForaServico: historical.frotasForaServico.map((f) => ({
         ...f,
         id: crypto.randomUUID(),
@@ -125,8 +177,35 @@ export function App() {
         id: crypto.randomUUID(),
       })),
     }));
-    setSavedToast('Frotas importadas do turno anterior!');
-    setTimeout(() => setSavedToast(null), 3000);
+    showFeedback('success', 'Frotas importadas! Este formulário criará um novo registro ao salvar.');
+  };
+
+  const handleLoadAsNewBase = (historical: ShiftReportForm) => {
+    setForm({
+      ...historical,
+      id: undefined,
+      numeroRegistro: undefined,
+      dataTurno: getTodayISO(),
+      periodo: detectCurrentShift(),
+      frotasForaServico: historical.frotasForaServico.map((f) => ({
+        ...f,
+        id: crypto.randomUUID(),
+      })),
+      frotasHibernacao: historical.frotasHibernacao.map((f) => ({
+        ...f,
+        id: crypto.randomUUID(),
+      })),
+    });
+    showFeedback('success', 'Dados carregados como base para um novo registro.');
+  };
+
+  const handleExitEditMode = () => {
+    setForm((prev) => ({
+      ...prev,
+      id: undefined,
+      numeroRegistro: undefined,
+    }));
+    showFeedback('success', 'Modo de novo registro ativado. Ao salvar será criado um novo item.');
   };
 
   return (
@@ -148,7 +227,7 @@ export function App() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleOpenHistory}
+                onClick={() => setIsHistoryOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
               >
                 <History className="w-4 h-4 text-amber-400" />
@@ -157,7 +236,7 @@ export function App() {
 
               <button
                 type="button"
-                onClick={handleSaveReport}
+                onClick={() => void handleSaveReport(false)}
                 disabled={saving}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold bg-amber-400 hover:bg-amber-300 text-emerald-950 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60"
               >
@@ -166,7 +245,13 @@ export function App() {
                 ) : (
                   <Save className="w-4 h-4" />
                 )}
-                <span>{saving ? 'Salvando...' : 'Salvar Turno'}</span>
+                <span>
+                  {saving
+                    ? 'Salvando...'
+                    : isEditingExisting
+                      ? 'Atualizar Registro'
+                      : 'Salvar Turno'}
+                </span>
               </button>
 
               <button
@@ -178,22 +263,94 @@ export function App() {
                 <Printer className="w-4 h-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
-                title="Limpar formulário"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
+              {confirmReset ? (
+                <div className="flex items-center gap-1 bg-red-950/90 border border-red-700 rounded-lg px-2 py-1">
+                  <button
+                    type="button"
+                    onClick={handleResetConfirm}
+                    className="text-xs font-bold text-white bg-red-600 hover:bg-red-500 px-2 py-1 rounded cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="text-xs text-slate-200 hover:text-white px-1.5 py-1 cursor-pointer"
+                    title="Cancelar limpeza"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
+                  title="Limpar formulário"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         </header>
 
-        {savedToast && (
-          <div className="bg-emerald-700 text-white text-xs sm:text-sm font-medium py-2 px-4 text-center flex items-center justify-center gap-2 shadow-sm">
-            <CloudCheck className="w-4 h-4 text-amber-300" />
-            {savedToast}
+        {feedback && (
+          <div
+            className={`text-xs sm:text-sm font-medium py-2.5 px-4 text-center flex items-center justify-center gap-2 shadow-sm ${
+              feedback.type === 'error'
+                ? 'bg-red-700 text-white'
+                : 'bg-emerald-700 text-white'
+            }`}
+          >
+            {feedback.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-red-200 shrink-0" />
+            ) : (
+              <CloudCheck className="w-4 h-4 text-amber-300 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="ml-2 p-0.5 rounded hover:bg-black/15 cursor-pointer"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {isEditingExisting && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-amber-950">
+              <div className="flex items-center gap-2 font-medium">
+                <Pencil className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  Editando registro existente{' '}
+                  {form.numeroRegistro ? `#${form.numeroRegistro}` : ''} (
+                  {formatDateBR(form.dataTurno)} — {form.periodo})
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveReport(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  Salvar como Novo Registro
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExitEditMode}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold rounded-lg transition cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Sair da Edição
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -216,7 +373,9 @@ export function App() {
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() => setForm({ ...form, periodo: opt.value })}
+                        onClick={() =>
+                          setForm((prev) => ({ ...prev, periodo: opt.value }))
+                        }
                         className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
                           active
                             ? 'bg-emerald-900 border-emerald-900 text-white shadow-xs'
@@ -238,7 +397,9 @@ export function App() {
                 <input
                   type="text"
                   value={form.periodo}
-                  onChange={(e) => setForm({ ...form, periodo: e.target.value })}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, periodo: e.target.value }))
+                  }
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
               </div>
@@ -251,7 +412,9 @@ export function App() {
                   <input
                     type="date"
                     value={form.dataTurno}
-                    onChange={(e) => setForm({ ...form, dataTurno: e.target.value })}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, dataTurno: e.target.value }))
+                    }
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
                 </div>
@@ -263,7 +426,9 @@ export function App() {
                   <input
                     type="text"
                     value={form.ptsEmitidas}
-                    onChange={(e) => setForm({ ...form, ptsEmitidas: e.target.value })}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, ptsEmitidas: e.target.value }))
+                    }
                     placeholder="Ex: 04"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
@@ -276,7 +441,9 @@ export function App() {
                   <input
                     type="text"
                     value={form.liderServico}
-                    onChange={(e) => setForm({ ...form, liderServico: e.target.value })}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, liderServico: e.target.value }))
+                    }
                     placeholder="Nome do líder"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
@@ -290,7 +457,9 @@ export function App() {
                 <input
                   type="text"
                   value={form.seniores}
-                  onChange={(e) => setForm({ ...form, seniores: e.target.value })}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, seniores: e.target.value }))
+                  }
                   placeholder="Nomes dos seniores escalados no turno"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
@@ -314,7 +483,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() =>
-                        setForm({ ...form, teveVazamento: !form.teveVazamento })
+                        setForm((prev) => ({
+                          ...prev,
+                          teveVazamento: !prev.teveVazamento,
+                        }))
                       }
                       className={`px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
                         form.teveVazamento
@@ -330,7 +502,10 @@ export function App() {
                       type="text"
                       value={form.detalheVazamento}
                       onChange={(e) =>
-                        setForm({ ...form, detalheVazamento: e.target.value })
+                        setForm((prev) => ({
+                          ...prev,
+                          detalheVazamento: e.target.value,
+                        }))
                       }
                       placeholder="Informe frota, posição/box e ação tomada..."
                       className="w-full px-3 py-1.5 text-xs bg-white border border-red-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500"
@@ -345,7 +520,12 @@ export function App() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, usouMantas: !form.usouMantas })}
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          usouMantas: !prev.usouMantas,
+                        }))
+                      }
                       className={`px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
                         form.usouMantas
                           ? 'bg-amber-500 text-emerald-950'
@@ -360,7 +540,10 @@ export function App() {
                       type="text"
                       value={form.detalheMantas}
                       onChange={(e) =>
-                        setForm({ ...form, detalheMantas: e.target.value })
+                        setForm((prev) => ({
+                          ...prev,
+                          detalheMantas: e.target.value,
+                        }))
                       }
                       placeholder="Quantidade de mantas e local de descarte..."
                       className="w-full px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
@@ -377,7 +560,7 @@ export function App() {
                   rows={3}
                   value={form.ocorrenciaTurno}
                   onChange={(e) =>
-                    setForm({ ...form, ocorrenciaTurno: e.target.value })
+                    setForm((prev) => ({ ...prev, ocorrenciaTurno: e.target.value }))
                   }
                   placeholder="Descreva as ocorrências relevantes do turno (deixe em branco para texto padrão sem ocorrências)..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
@@ -398,7 +581,7 @@ export function App() {
                 badgeColor="amber"
                 items={form.frotasForaServico}
                 onChange={(updated) =>
-                  setForm({ ...form, frotasForaServico: updated })
+                  setForm((prev) => ({ ...prev, frotasForaServico: updated }))
                 }
                 quickReasons={[
                   'Imobilizado pela manutenção.',
@@ -415,7 +598,7 @@ export function App() {
                 badgeColor="sky"
                 items={form.frotasHibernacao}
                 onChange={(updated) =>
-                  setForm({ ...form, frotasHibernacao: updated })
+                  setForm((prev) => ({ ...prev, frotasHibernacao: updated }))
                 }
                 defaultReason="Em modo de hibernação."
                 reasonPlaceholder="Em modo de hibernação."
@@ -429,7 +612,7 @@ export function App() {
                   rows={2}
                   value={form.observacoesExtra}
                   onChange={(e) =>
-                    setForm({ ...form, observacoesExtra: e.target.value })
+                    setForm((prev) => ({ ...prev, observacoesExtra: e.target.value }))
                   }
                   placeholder="Outras observações pontuais para constar antes do encerramento..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
@@ -513,7 +696,14 @@ export function App() {
       <HistoryModal
         isOpen={isHistoryOpen}
         onClose={() => setIsHistoryOpen(false)}
-        onLoadFull={(report) => setForm(report)}
+        onLoadFull={(report) => {
+          setForm(report);
+          showFeedback(
+            'success',
+            `Registro ${report.numeroRegistro ? `#${report.numeroRegistro} ` : ''}carregado para edição.`
+          );
+        }}
+        onLoadAsNew={handleLoadAsNewBase}
         onLoadFleetsOnly={handleLoadFleetsOnly}
       />
     </>
