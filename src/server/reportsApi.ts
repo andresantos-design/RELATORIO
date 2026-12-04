@@ -282,12 +282,19 @@ function sanitizeUserRow(row: Record<string, unknown>): SafeUserProfile {
 }
 
 function mapSchemaError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('permission denied')) {
+    return `Permissão negada para service_role (${message}). Execute o script supabase/schema.sql atualizado e confirme que SUPABASE_SERVICE_ROLE_KEY usa a chave sb_secret_...`;
+  }
+  if (lower.includes('invalid api key') || lower.includes('jwt')) {
+    return 'Chave SUPABASE_SERVICE_ROLE_KEY inválida ou incorreta. Use a chave secreta (sb_secret_...) nas variáveis do servidor.';
+  }
   if (
-    message.includes('user_profiles') ||
-    message.includes('user_sessions') ||
-    message.includes('password_hash')
+    lower.includes('does not exist') ||
+    lower.includes('could not find the table') ||
+    lower.includes('schema cache')
   ) {
-    return 'Estrutura de cadastro/sessão desatualizada no banco. Execute o script supabase/schema.sql completo no SQL Editor do Supabase.';
+    return `Estrutura do banco desatualizada (${message}). Execute o script supabase/schema.sql completo no SQL Editor do Supabase.`;
   }
   return message;
 }
@@ -763,14 +770,28 @@ export async function handleCreateReport(
     return { status: 400, body: { error: 'Dados do relatório inválidos.' } };
   }
 
-  const { data, error } = await auth.client
+  let { data, error } = await auth.client
     .from('shift_reports')
     .insert({ ...payload, user_id: auth.user.id })
     .select()
     .single();
 
+  if (
+    error &&
+    (error.message.includes('shift_reports_user_id_fkey') ||
+      error.message.includes('user_id'))
+  ) {
+    const retry = await auth.client
+      .from('shift_reports')
+      .insert(payload)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) {
-    return { status: 500, body: { error: error.message } };
+    return { status: 500, body: { error: mapSchemaError(error.message) } };
   }
 
   return { status: 201, body: { report: data } };
