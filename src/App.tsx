@@ -83,8 +83,14 @@ interface FeedbackBanner {
 
 export function App() {
   const [form, setForm] = useState<ShiftReportForm>(() => INITIAL_FORM());
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isGuest, setIsGuest] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>({
+    nome: 'Operador',
+    sobrenome: '',
+    nomeGuerra: '',
+    email: '',
+    funcao: 'Líder de Serviço',
+    avatarUrl: '',
+  });
   const [profileLoading, setProfileLoading] = useState(true);
   const [previewMode, setPreviewMode] = useState<'whatsapp' | 'plain'>('whatsapp');
   const [copied, setCopied] = useState(false);
@@ -127,70 +133,31 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const loadSession = async () => {
+    const loadProfile = async () => {
       try {
-        const res = await fetch('/api/auth/me');
+        const res = await fetch('/api/profile');
         const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
-          return;
-        }
-        const data = (await res.json().catch(() => ({}))) as {
-          user?: UserProfileDBRow | null;
-        };
-        if (active && data.user) {
-          const loaded = mapDBRowToProfile(data.user);
-          setProfile(loaded);
-          applyCallsignToForm(loaded);
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json().catch(() => ({}))) as {
+            profile?: UserProfileDBRow | null;
+          };
+          if (active && data.profile) {
+            const loaded = mapDBRowToProfile(data.profile);
+            setProfile(loaded);
+            applyCallsignToForm(loaded);
+          }
         }
       } catch {
-        // Silencioso caso a sessão ainda não exista
+        // Usa perfil padrão em caso de falha de rede
       } finally {
         if (active) setProfileLoading(false);
       }
     };
-    void loadSession();
+    void loadProfile();
     return () => {
       active = false;
     };
   }, []);
-
-  const handleAuthenticated = (authenticatedProfile: UserProfile) => {
-    setIsGuest(false);
-    setProfile(authenticatedProfile);
-    const defaults = getCallsignDefaults(authenticatedProfile);
-    setForm(INITIAL_FORM(defaults.liderServico, defaults.seniores));
-    setFeedback(null);
-  };
-
-  const handleContinueAsGuest = () => {
-    setIsGuest(true);
-    setProfile({
-      nome: 'Convidado',
-      sobrenome: '',
-      nomeGuerra: '',
-      email: '',
-      funcao: 'Acesso Convidado',
-      avatarUrl: '',
-    });
-    setForm(INITIAL_FORM());
-    setFeedback(null);
-  };
-
-  const handleLogout = async () => {
-    if (!isGuest) {
-      try {
-        await fetch('/api/auth/logout', { method: 'POST' });
-      } catch {
-        // Limpa estado local mesmo em caso de queda de rede
-      }
-    }
-    setIsHistoryOpen(false);
-    setConfirmReset(false);
-    setFeedback(null);
-    setIsGuest(false);
-    setProfile(null);
-    setForm(INITIAL_FORM());
-  };
 
   const handleProfileSaved = (updated: UserProfile) => {
     const previousCallsign = profile?.nomeGuerra.trim() || '';
@@ -237,25 +204,10 @@ export function App() {
   };
 
   const handleOpenHistory = () => {
-    if (isGuest) {
-      showFeedback(
-        'error',
-        'Modo Convidado: faça login ou cadastro no avatar para acessar o histórico salvo no banco.'
-      );
-      return;
-    }
     setIsHistoryOpen(true);
   };
 
   const handleSaveReport = async (forceCreateNew = false) => {
-    if (isGuest) {
-      showFeedback(
-        'error',
-        'Modo Convidado: envie direto para o WhatsApp ou imprima. Para salvar no Supabase, entre ou cadastre-se.'
-      );
-      return;
-    }
-
     setSaving(true);
     setFeedback(null);
 
@@ -263,7 +215,6 @@ export function App() {
     const endpoint = shouldUpdate ? `/api/reports/${encodeURIComponent(form.id!)}` : '/api/reports';
     const method = shouldUpdate ? 'PUT' : 'POST';
 
-    // Nunca envia id/numeroRegistro no POST para garantir criação de novo registro único
     const { id: _id, numeroRegistro: _num, ...cleanPayload } = form;
 
     try {
@@ -287,11 +238,6 @@ export function App() {
         error?: string;
       };
 
-      if (response.status === 401) {
-        setProfile(null);
-        return;
-      }
-
       if (!response.ok) {
         showFeedback(
           'error',
@@ -311,8 +257,6 @@ export function App() {
         }));
         showFeedback('success', `Registro${numLabel} atualizado no Supabase com sucesso!`);
       } else {
-        // Mantém em modo de novo registro (id undefined) para que próximos salvamentos
-        // criem novos registros sem nunca sobrescrever o registro recém-salvo.
         setForm((prev) => ({
           ...prev,
           id: undefined,
@@ -385,26 +329,6 @@ export function App() {
     }));
     showFeedback('success', 'Modo de novo registro ativado. Ao salvar será criado um novo item.');
   };
-
-  if (profileLoading) {
-    return (
-      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-        <div className="flex flex-col items-center gap-3 text-slate-600">
-          <Loader2 className="w-8 h-8 animate-spin text-emerald-700" />
-          <span className="text-sm font-medium">Verificando sessão...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!profile) {
-    return (
-      <AuthGate
-        onAuthenticated={handleAuthenticated}
-        onContinueAsGuest={handleContinueAsGuest}
-      />
-    );
-  }
 
   return (
     <>
@@ -494,11 +418,18 @@ export function App() {
                 <UserProfileMenu
                   profile={profile}
                   loading={profileLoading}
-                  isGuest={isGuest}
                   onProfileSaved={handleProfileSaved}
                   onApplyCallsignToShift={handleApplyCallsignExplicitly}
-                  onSwitchToAuth={() => void handleLogout()}
-                  onLogout={handleLogout}
+                  onLogout={async () => {
+                    setProfile({
+                      nome: 'Operador',
+                      sobrenome: '',
+                      nomeGuerra: '',
+                      email: '',
+                      funcao: 'Líder de Serviço',
+                      avatarUrl: '',
+                    });
+                  }}
                   onError={(msg) => showFeedback('error', msg)}
                 />
               </div>

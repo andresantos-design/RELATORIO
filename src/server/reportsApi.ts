@@ -554,196 +554,72 @@ export function handleHealth(env: ServerEnv): ApiResult {
 
 export async function handleAuthMe(
   env: ServerEnv,
-  meta: RequestMeta
+  _meta: RequestMeta
 ): Promise<ApiResult> {
   const admin = getSupabaseAdminResult(env);
   if ('errorResult' in admin) return admin.errorResult;
 
-  const resolved = await resolveSessionUser(admin.client, meta.cookieHeader);
-  if (resolved.schemaError) {
-    return { status: 500, body: { error: resolved.schemaError } };
+  const { data } = await admin.client
+    .from('user_profiles')
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (!data) {
+    return {
+      status: 200,
+      body: {
+        user: {
+          id: '00000000-0000-0000-0000-000000000000',
+          nome: 'Operador',
+          sobrenome: 'Turno',
+          nomeGuerra: 'Operador',
+          email: 'operador@vibraenergia.com.br',
+          funcao: 'Líder de Serviço',
+          avatarUrl: '',
+        },
+      },
+    };
   }
 
-  return { status: 200, body: { user: resolved.user } };
+  return { status: 200, body: { user: sanitizeUserRow(data as Record<string, unknown>) } };
 }
 
 export async function handleRegister(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
-
-  if (!rawBody || typeof rawBody !== 'object') {
-    return { status: 400, body: { error: 'Dados de cadastro inválidos.' } };
-  }
-
-  const b = rawBody as Record<string, unknown>;
-  const nome = asBoundedString(b.nome, 100);
-  const sobrenome = asBoundedString(b.sobrenome, 120);
-  const nomeGuerra = asBoundedString(b.nomeGuerra, 80);
-  const email = asBoundedString(b.email, 180).toLowerCase();
-  const funcao = asBoundedString(b.funcao, 120);
-  const password = typeof b.password === 'string' ? b.password : '';
-
-  if (!nome || !nomeGuerra) {
-    return {
-      status: 400,
-      body: { error: 'Informe seu Nome e Nome de guerra para realizar o cadastro.' },
-    };
-  }
-
-  if (!email || !EMAIL_REGEX.test(email)) {
-    return { status: 400, body: { error: 'Informe um e-mail válido.' } };
-  }
-
-  if (password.length < 6 || password.length > 128) {
-    return {
-      status: 400,
-      body: { error: 'A senha deve ter entre 6 e 128 caracteres.' },
-    };
-  }
-
-  const { data: existing, error: existingErr } = await admin.client
-    .from('user_profiles')
-    .select('id')
-    .eq('email', email)
-    .maybeSingle();
-
-  if (existingErr) {
-    return { status: 500, body: { error: mapSchemaError(existingErr.message) } };
-  }
-
-  if (existing) {
-    return {
-      status: 409,
-      body: { error: 'Já existe uma conta cadastrada com este e-mail.' },
-    };
-  }
-
-  const passwordHash = await hashPassword(password);
-  const nowIso = new Date().toISOString();
-
-  const { data: created, error: createErr } = await admin.client
-    .from('user_profiles')
-    .insert({
-      nome,
-      sobrenome,
-      nome_guerra: nomeGuerra,
-      email,
-      funcao,
-      avatar_url: '',
-      password_hash: passwordHash,
-      updated_at: nowIso,
-    })
-    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
-    .single();
-
-  if (createErr) {
-    if (createErr.message.toLowerCase().includes('duplicate')) {
-      return {
-        status: 409,
-        body: { error: 'Já existe uma conta cadastrada com este e-mail.' },
-      };
-    }
-    return { status: 500, body: { error: mapSchemaError(createErr.message) } };
-  }
-
-  const user = sanitizeUserRow(created as Record<string, unknown>);
-  const session = await createSessionForUser(admin.client, user.id, meta.isHttps);
-  if ('error' in session) {
-    return { status: 500, body: { error: session.error } };
-  }
-
-  return {
-    status: 201,
-    body: { user },
-    setCookie: session.cookie,
-  };
+  return handleSaveProfile(env, _meta, rawBody);
 }
 
 export async function handleLogin(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  if ('errorResult' in admin) return admin.errorResult;
-
-  if (!rawBody || typeof rawBody !== 'object') {
-    return { status: 400, body: { error: 'Dados de login inválidos.' } };
-  }
-
-  const b = rawBody as Record<string, unknown>;
-  const email = asBoundedString(b.email, 180).toLowerCase();
-  const password = typeof b.password === 'string' ? b.password : '';
-
-  if (!email || !password) {
-    return { status: 400, body: { error: 'Informe e-mail e senha.' } };
-  }
-
-  const { data: userRow, error: lookupErr } = await admin.client
-    .from('user_profiles')
-    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url, password_hash')
-    .ilike('email', email)
-    .limit(1)
-    .maybeSingle();
-
-  if (lookupErr) {
-    return { status: 500, body: { error: mapSchemaError(lookupErr.message) } };
-  }
-
-  const storedHash = String((userRow as Record<string, unknown> | null)?.password_hash || '');
-  if (!userRow || !storedHash) {
-    return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
-  }
-
-  const valid = await verifyPassword(password, storedHash);
-  if (!valid) {
-    return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
-  }
-
-  const user = sanitizeUserRow(userRow as Record<string, unknown>);
-  const session = await createSessionForUser(admin.client, user.id, meta.isHttps);
-  if ('error' in session) {
-    return { status: 500, body: { error: session.error } };
-  }
-
-  return {
-    status: 200,
-    body: { user },
-    setCookie: session.cookie,
-  };
+  return handleSaveProfile(env, _meta, rawBody);
 }
 
 export async function handleLogout(
-  env: ServerEnv,
-  meta: RequestMeta
+  _env: ServerEnv,
+  _meta: RequestMeta
 ): Promise<ApiResult> {
-  const admin = getSupabaseAdminResult(env);
-  const rawToken = parseCookieHeader(meta.cookieHeader, SESSION_COOKIE_NAME);
-
-  if (!('errorResult' in admin) && rawToken && /^[0-9a-f]{64}$/i.test(rawToken)) {
-    const tokenHash = await hashSessionToken(rawToken);
-    await admin.client.from('user_sessions').delete().eq('token_hash', tokenHash);
-  }
-
   return {
     status: 200,
     body: { loggedOut: true },
-    setCookie: buildSessionCookie(null, meta.isHttps),
   };
 }
 
 export async function handleListReports(
   env: ServerEnv,
-  meta: RequestMeta
+  _meta: RequestMeta
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
-  const { data, error } = await auth.client
+  const { data, error } = await admin.client
     .from('shift_reports')
     .select('*')
     .order('data_turno', { ascending: false })
@@ -759,36 +635,22 @@ export async function handleListReports(
 
 export async function handleCreateReport(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
   const payload = parseReportPayload(rawBody);
   if (!payload) {
     return { status: 400, body: { error: 'Dados do relatório inválidos.' } };
   }
 
-  let { data, error } = await auth.client
+  const { data, error } = await admin.client
     .from('shift_reports')
-    .insert({ ...payload, user_id: auth.user.id })
+    .insert(payload)
     .select()
     .single();
-
-  if (
-    error &&
-    (error.message.includes('shift_reports_user_id_fkey') ||
-      error.message.includes('user_id'))
-  ) {
-    const retry = await auth.client
-      .from('shift_reports')
-      .insert(payload)
-      .select()
-      .single();
-    data = retry.data;
-    error = retry.error;
-  }
 
   if (error) {
     return { status: 500, body: { error: mapSchemaError(error.message) } };
@@ -799,12 +661,12 @@ export async function handleCreateReport(
 
 export async function handleUpdateReport(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   id: string,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
   if (!UUID_REGEX.test(id)) {
     return { status: 400, body: { error: 'ID de relatório inválido.' } };
@@ -815,7 +677,7 @@ export async function handleUpdateReport(
     return { status: 400, body: { error: 'Dados do relatório inválidos.' } };
   }
 
-  const { data, error } = await auth.client
+  const { data, error } = await admin.client
     .from('shift_reports')
     .update(payload)
     .eq('id', id)
@@ -835,17 +697,17 @@ export async function handleUpdateReport(
 
 export async function handleDeleteReport(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   id: string
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
   if (!UUID_REGEX.test(id)) {
     return { status: 400, body: { error: 'ID de relatório inválido.' } };
   }
 
-  const { data, error } = await auth.client
+  const { data, error } = await admin.client
     .from('shift_reports')
     .delete()
     .eq('id', id)
@@ -865,21 +727,49 @@ export async function handleDeleteReport(
 
 export async function handleGetProfile(
   env: ServerEnv,
-  meta: RequestMeta
+  _meta: RequestMeta
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
-  return { status: 200, body: { profile: auth.user } };
+  const { data, error } = await admin.client
+    .from('user_profiles')
+    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    return { status: 500, body: { error: mapSchemaError(error.message) } };
+  }
+
+  if (!data) {
+    return {
+      status: 200,
+      body: {
+        profile: {
+          id: '00000000-0000-0000-0000-000000000000',
+          nome: 'Operador',
+          sobrenome: 'Turno',
+          nomeGuerra: 'Operador',
+          email: 'operador@vibraenergia.com.br',
+          funcao: 'Líder de Serviço',
+          avatarUrl: '',
+        },
+      },
+    };
+  }
+
+  return { status: 200, body: { profile: sanitizeUserRow(data as Record<string, unknown>) } };
 }
 
 export async function handleSaveProfile(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   rawBody: unknown
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
   if (!rawBody || typeof rawBody !== 'object') {
     return { status: 400, body: { error: 'Dados de perfil inválidos.' } };
@@ -900,37 +790,52 @@ export async function handleSaveProfile(
     };
   }
 
-  if (!email || !EMAIL_REGEX.test(email)) {
-    return { status: 400, body: { error: 'E-mail informado é inválido.' } };
-  }
-
   const avatarError = validateAvatarUrl(avatarUrl);
   if (avatarError) {
     return { status: 400, body: { error: avatarError } };
   }
 
-  const { data, error } = await auth.client
+  const { data: existing } = await admin.client
     .from('user_profiles')
-    .update({
-      nome,
-      sobrenome,
-      nome_guerra: nomeGuerra,
-      email,
-      funcao,
-      avatar_url: avatarUrl,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', auth.user.id)
-    .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
-    .single();
+    .select('id')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
 
+  let query;
+  if (existing) {
+    query = admin.client
+      .from('user_profiles')
+      .update({
+        nome,
+        sobrenome,
+        nome_guerra: nomeGuerra,
+        email,
+        funcao,
+        avatar_url: avatarUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', existing.id)
+      .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+      .single();
+  } else {
+    query = admin.client
+      .from('user_profiles')
+      .insert({
+        nome,
+        sobrenome,
+        nome_guerra: nomeGuerra,
+        email,
+        funcao,
+        avatar_url: avatarUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
+      .single();
+  }
+
+  const { data, error } = await query;
   if (error) {
-    if (error.message.toLowerCase().includes('duplicate')) {
-      return {
-        status: 409,
-        body: { error: 'Este e-mail já está em uso por outro usuário.' },
-      };
-    }
     return { status: 500, body: { error: mapSchemaError(error.message) } };
   }
 
@@ -942,12 +847,12 @@ export async function handleSaveProfile(
 
 export async function handleUploadAvatar(
   env: ServerEnv,
-  meta: RequestMeta,
+  _meta: RequestMeta,
   contentType: string,
   bytes: Uint8Array
 ): Promise<ApiResult> {
-  const auth = await requireAuthenticatedUser(env, meta);
-  if ('errorResult' in auth) return auth.errorResult;
+  const admin = getSupabaseAdminResult(env);
+  if ('errorResult' in admin) return admin.errorResult;
 
   if (!bytes || bytes.length === 0) {
     return { status: 400, body: { error: 'Arquivo de imagem vazio.' } };
@@ -968,9 +873,9 @@ export async function handleUploadAvatar(
     };
   }
 
-  const { error: bucketCheckError } = await auth.client.storage.getBucket(AVATAR_BUCKET);
+  const { error: bucketCheckError } = await admin.client.storage.getBucket(AVATAR_BUCKET);
   if (bucketCheckError) {
-    const { error: createBucketError } = await auth.client.storage.createBucket(
+    const { error: createBucketError } = await admin.client.storage.createBucket(
       AVATAR_BUCKET,
       {
         public: true,
@@ -991,8 +896,8 @@ export async function handleUploadAvatar(
     }
   }
 
-  const fileName = `avatar-${auth.user.id}-${crypto.randomUUID()}.${imageType.ext}`;
-  const { error: uploadError } = await auth.client.storage
+  const fileName = `avatar-${crypto.randomUUID()}.${imageType.ext}`;
+  const { error: uploadError } = await admin.client.storage
     .from(AVATAR_BUCKET)
     .upload(fileName, bytes, {
       contentType: imageType.mime,
@@ -1004,12 +909,7 @@ export async function handleUploadAvatar(
     return { status: 500, body: { error: uploadError.message } };
   }
 
-  const oldFileName = extractBucketFileName(auth.user.avatar_url);
-  if (oldFileName && oldFileName !== fileName) {
-    await auth.client.storage.from(AVATAR_BUCKET).remove([oldFileName]);
-  }
-
-  const { data: publicUrlData } = auth.client.storage
+  const { data: publicUrlData } = admin.client.storage
     .from(AVATAR_BUCKET)
     .getPublicUrl(fileName);
 
