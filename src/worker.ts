@@ -1,9 +1,12 @@
 import {
   handleCreateReport,
   handleDeleteReport,
+  handleGetProfile,
   handleHealth,
   handleListReports,
+  handleSaveProfile,
   handleUpdateReport,
+  handleUploadAvatar,
   type ServerEnv,
 } from './server/reportsApi';
 
@@ -33,6 +36,43 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   if (path === '/api/health' && method === 'GET') {
     const result = handleHealth(env);
     return jsonResponse(result.status, result.body);
+  }
+
+  if (path === '/api/profile') {
+    if (method === 'GET') {
+      const result = await handleGetProfile(env);
+      return jsonResponse(result.status, result.body);
+    }
+
+    if (method === 'PUT') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse(400, { error: 'Corpo JSON inválido.' });
+      }
+      const result = await handleSaveProfile(env, body);
+      return jsonResponse(result.status, result.body);
+    }
+
+    return jsonResponse(405, { error: 'Método não permitido.' });
+  }
+
+  if (path === '/api/profile/avatar') {
+    if (method === 'POST') {
+      const contentType = request.headers.get('content-type') || '';
+      const previousAvatar = request.headers.get('x-previous-avatar') || '';
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const result = await handleUploadAvatar(
+        env,
+        contentType,
+        bytes,
+        previousAvatar
+      );
+      return jsonResponse(result.status, result.body);
+    }
+
+    return jsonResponse(405, { error: 'Método não permitido.' });
   }
 
   if (path === '/api/reports') {

@@ -5,9 +5,12 @@ import path from 'path';
 import {
   handleCreateReport,
   handleDeleteReport,
+  handleGetProfile,
   handleHealth,
   handleListReports,
+  handleSaveProfile,
   handleUpdateReport,
+  handleUploadAvatar,
   type ServerEnv,
 } from './src/server/reportsApi.ts';
 
@@ -20,12 +23,33 @@ function getProcessEnv(): ServerEnv {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
 
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+
+  app.post(
+    '/api/profile/avatar',
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp'],
+      limit: '2mb',
+    }),
+    async (req: Request, res: Response) => {
+      const bytes = Buffer.isBuffer(req.body)
+        ? new Uint8Array(req.body)
+        : new Uint8Array(0);
+      const result = await handleUploadAvatar(
+        getProcessEnv(),
+        String(req.headers['content-type'] || ''),
+        bytes,
+        String(req.headers['x-previous-avatar'] || '')
+      );
+      res.status(result.status).json(result.body);
+    }
+  );
+
+  app.use(express.json({ limit: '256kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const result = handleHealth(getProcessEnv());
@@ -56,6 +80,16 @@ async function startServer() {
       getProcessEnv(),
       String(req.params.id || '')
     );
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/profile', async (_req: Request, res: Response) => {
+    const result = await handleGetProfile(getProcessEnv());
+    res.status(result.status).json(result.body);
+  });
+
+  app.put('/api/profile', async (req: Request, res: Response) => {
+    const result = await handleSaveProfile(getProcessEnv(), req.body);
     res.status(result.status).json(result.body);
   });
 

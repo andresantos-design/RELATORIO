@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ClipboardCheck,
   Copy,
@@ -18,7 +18,12 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import { ShiftReportDBRow, ShiftReportForm } from './types/report';
+import {
+  ShiftReportDBRow,
+  ShiftReportForm,
+  UserProfile,
+  UserProfileDBRow,
+} from './types/report';
 import {
   SHIFT_OPTIONS,
   detectCurrentShift,
@@ -29,11 +34,15 @@ import {
 import { FleetListManager } from './components/FleetListManager';
 import { HistoryModal } from './components/HistoryModal';
 import { PrintSheet } from './components/PrintSheet';
+import {
+  UserProfileMenu,
+  mapDBRowToProfile,
+} from './components/UserProfileMenu';
 
-const INITIAL_FORM = (): ShiftReportForm => ({
+const INITIAL_FORM = (defaultLeader = '', defaultSeniores = ''): ShiftReportForm => ({
   periodo: detectCurrentShift(),
   dataTurno: getTodayISO(),
-  seniores: '',
+  seniores: defaultSeniores,
   ptsEmitidas: '0',
   teveVazamento: false,
   detalheVazamento: '',
@@ -43,8 +52,28 @@ const INITIAL_FORM = (): ShiftReportForm => ({
   frotasForaServico: [],
   frotasHibernacao: [],
   observacoesExtra: '',
-  liderServico: '',
+  liderServico: defaultLeader,
 });
+
+function getCallsignDefaults(profile: UserProfile | null): {
+  liderServico: string;
+  seniores: string;
+  targetField: 'liderServico' | 'seniores';
+} {
+  const callsign = profile?.nomeGuerra.trim() || '';
+  if (!callsign) {
+    return { liderServico: '', seniores: '', targetField: 'liderServico' };
+  }
+  const role = (profile?.funcao || '').toLowerCase();
+  const isSeniorRole =
+    (role.includes('sênior') || role.includes('senior')) &&
+    !role.includes('líder') &&
+    !role.includes('lider');
+
+  return isSeniorRole
+    ? { liderServico: '', seniores: callsign, targetField: 'seniores' }
+    : { liderServico: callsign, seniores: '', targetField: 'liderServico' };
+}
 
 interface FeedbackBanner {
   type: 'success' | 'error';
@@ -52,7 +81,9 @@ interface FeedbackBanner {
 }
 
 export function App() {
-  const [form, setForm] = useState<ShiftReportForm>(INITIAL_FORM);
+  const [form, setForm] = useState<ShiftReportForm>(() => INITIAL_FORM());
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
   const [previewMode, setPreviewMode] = useState<'whatsapp' | 'plain'>('whatsapp');
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -68,6 +99,81 @@ export function App() {
     setTimeout(() => {
       setFeedback((curr) => (curr?.message === message ? null : curr));
     }, 4500);
+  };
+
+  const applyCallsignToForm = (
+    targetProfile: UserProfile | null,
+    previousCallsign = ''
+  ) => {
+    const callsign = targetProfile?.nomeGuerra.trim() || '';
+    if (!callsign) return;
+    const { targetField } = getCallsignDefaults(targetProfile);
+
+    setForm((prev) => {
+      if (targetField === 'seniores') {
+        if (!prev.seniores.trim() || prev.seniores.trim() === previousCallsign) {
+          return { ...prev, seniores: callsign };
+        }
+        return prev;
+      }
+      if (!prev.liderServico.trim() || prev.liderServico.trim() === previousCallsign) {
+        return { ...prev, liderServico: callsign };
+      }
+      return prev;
+    });
+  };
+
+  useEffect(() => {
+    let active = true;
+    const loadProfile = async () => {
+      try {
+        const res = await fetch('/api/profile');
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          return;
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          profile?: UserProfileDBRow | null;
+        };
+        if (active && data.profile) {
+          const loaded = mapDBRowToProfile(data.profile);
+          setProfile(loaded);
+          applyCallsignToForm(loaded);
+        }
+      } catch {
+        // Silencioso no carregamento inicial caso o perfil ainda não tenha sido criado
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    };
+    void loadProfile();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleProfileSaved = (updated: UserProfile) => {
+    const previousCallsign = profile?.nomeGuerra.trim() || '';
+    setProfile(updated);
+    applyCallsignToForm(updated, previousCallsign);
+    showFeedback('success', 'Perfil do usuário salvo no banco de dados!');
+  };
+
+  const handleApplyCallsignExplicitly = (targetProfile: UserProfile) => {
+    const callsign = targetProfile.nomeGuerra.trim();
+    if (!callsign) return;
+    const { targetField } = getCallsignDefaults(targetProfile);
+    setForm((prev) =>
+      targetField === 'seniores'
+        ? { ...prev, seniores: callsign }
+        : { ...prev, liderServico: callsign }
+    );
+    showFeedback(
+      'success',
+      `Nome de guerra "${callsign}" aplicado em ${
+        targetField === 'seniores' ? 'SENIORES' : 'LÍDER DE SERVIÇO'
+      }.`
+    );
   };
 
   const handleCopy = async () => {
@@ -154,8 +260,9 @@ export function App() {
   };
 
   const handleResetConfirm = () => {
+    const defaults = getCallsignDefaults(profile);
     setForm({
-      ...INITIAL_FORM(),
+      ...INITIAL_FORM(defaults.liderServico, defaults.seniores),
       frotasForaServico: [],
       frotasHibernacao: [],
     });
@@ -212,19 +319,19 @@ export function App() {
     <>
       <div className="min-h-screen flex flex-col no-print">
         <header className="bg-emerald-950 text-white border-b border-emerald-800 sticky top-0 z-30 shadow-md">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-400 text-emerald-950 flex items-center justify-center font-bold shadow-xs">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-400 text-emerald-950 flex items-center justify-center font-bold shadow-xs shrink-0">
                 <ClipboardCheck className="w-6 h-6" />
               </div>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold tracking-tight leading-tight">
+              <div className="min-w-0">
+                <h1 className="text-sm sm:text-lg font-bold tracking-tight leading-tight truncate">
                   Livro de Ocorrência Digital
                 </h1>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsHistoryOpen(true)}
@@ -250,14 +357,14 @@ export function App() {
                     ? 'Salvando...'
                     : isEditingExisting
                       ? 'Atualizar Registro'
-                      : 'Salvar Turno'}
+                      : 'Concluir'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-white border border-emerald-700 rounded-lg transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-white border border-emerald-700 rounded-lg transition cursor-pointer"
                 title="Imprimir ou Salvar PDF"
               >
                 <Printer className="w-4 h-4" />
@@ -285,12 +392,22 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setConfirmReset(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-red-900/80 text-emerald-200 hover:text-white border border-emerald-700 rounded-lg transition cursor-pointer"
                   title="Limpar formulário"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
               )}
+
+              <div className="pl-1 border-l border-emerald-800">
+                <UserProfileMenu
+                  profile={profile}
+                  loading={profileLoading}
+                  onProfileSaved={handleProfileSaved}
+                  onApplyCallsignToShift={handleApplyCallsignExplicitly}
+                  onError={(msg) => showFeedback('error', msg)}
+                />
+              </div>
             </div>
           </div>
         </header>
