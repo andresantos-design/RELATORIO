@@ -1,16 +1,17 @@
 # Livro de Ocorrência Digital — Relatório de Turno
 
-Aplicação web em React + TypeScript + Vite + Tailwind CSS integrada ao **Supabase** e pronta para deploy no **Cloudflare Workers** ou **Cloudflare Pages**.
+Aplicação web em React + TypeScript + Vite + Tailwind CSS integrada ao **Supabase (Auth JWT + PostgreSQL RLS)** e pronta para deploy no **Cloudflare Workers** ou **Cloudflare Pages**.
 
 ## Turnos Configurados
 - **MANHÃ (06:00 às 15:00)**
 - **TARDE (15:00 às 00:00)**
 - **MADRUGADA (21:00 às 06:00)**
 
-## Como Configurar
-1. Execute o script `supabase/schema.sql` no SQL Editor do seu projeto Supabase.
-2. Copie `.env.example` para `.env` e preencha `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`.
-3. Instale as dependências e rode localmente:
+## Como Configurar (Supabase + JWT)
+1. Execute o script `supabase/schema.sql` no SQL Editor do seu projeto Supabase (ele habilita RLS exigindo token JWT válido via `auth.uid()`).
+2. No painel do Supabase, acesse **Authentication > Providers** e mantenha o provedor **Email** habilitado.
+3. Copie `.env.example` para `.env` e preencha `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`.
+4. Instale as dependências e rode localmente:
    ```bash
    npm install
    npm run dev

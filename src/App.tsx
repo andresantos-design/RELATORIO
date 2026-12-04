@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Session } from '@supabase/supabase-js';
 import {
   ClipboardCheck,
   Copy,
@@ -13,6 +14,8 @@ import {
   Clock,
   CloudCheck,
   Loader2,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
 import { ShiftReportForm } from './types/report';
 import {
@@ -23,6 +26,7 @@ import {
 } from './utils/formatReport';
 import { FleetListManager } from './components/FleetListManager';
 import { HistoryModal } from './components/HistoryModal';
+import { AuthModal } from './components/AuthModal';
 import { PrintSheet } from './components/PrintSheet';
 import { supabase } from './lib/supabase';
 
@@ -60,6 +64,24 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'save' | 'history' | null>(null);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession ?? null);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
 
   const formattedOutput = generateFormattedReport(form, previewMode);
 
@@ -73,7 +95,7 @@ export function App() {
     }
   };
 
-  const handleSaveSupabase = async () => {
+  const executeSaveSupabase = async () => {
     setSaving(true);
     setSavedToast(null);
 
@@ -118,6 +140,45 @@ export function App() {
     setTimeout(() => setSavedToast(null), 3500);
   };
 
+  const handleSaveSupabase = async () => {
+    if (!session) {
+      if (isGuest) {
+        setSavedToast(
+          'Modo convidado local ativo. Faça login ou configure o Supabase para salvar no banco.'
+        );
+        setTimeout(() => setSavedToast(null), 3500);
+        return;
+      }
+      setPendingAction('save');
+      setIsAuthOpen(true);
+      return;
+    }
+    await executeSaveSupabase();
+  };
+
+  const handleOpenHistory = () => {
+    if (!session) {
+      if (isGuest) {
+        setSavedToast(
+          'Modo convidado local ativo. Faça login ou configure o Supabase para acessar o histórico.'
+        );
+        setTimeout(() => setSavedToast(null), 3500);
+        return;
+      }
+      setPendingAction('history');
+      setIsAuthOpen(true);
+      return;
+    }
+    setIsHistoryOpen(true);
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setIsGuest(false);
+    setSavedToast('Sessão encerrada.');
+    setTimeout(() => setSavedToast(null), 2500);
+  };
+
   const handleReset = () => {
     if (!window.confirm('Deseja iniciar um novo relatório limpo para o turno atual?')) {
       return;
@@ -159,16 +220,47 @@ export function App() {
                 <h1 className="text-base sm:text-lg font-bold tracking-tight leading-tight">
                   Livro de Ocorrência Digital
                 </h1>
-                <p className="text-xs text-emerald-300">
-                  Padronização de Relatório de Turno • Cloudflare + Supabase
-                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              {session || isGuest ? (
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-200 border border-emerald-700 rounded-lg transition cursor-pointer"
+                  title={
+                    session
+                      ? `Conectado como ${session.user.is_anonymous ? 'Convidado (JWT)' : session.user.email || 'usuário'} (Sair)`
+                      : 'Modo Convidado (Sair)'
+                  }
+                >
+                  <LogOut className="w-4 h-4 text-emerald-300" />
+                  <span className="hidden md:inline max-w-[140px] truncate">
+                    {session
+                      ? session.user.is_anonymous
+                        ? 'Convidado'
+                        : session.user.email
+                      : 'Convidado'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingAction(null);
+                    setIsAuthOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4 text-amber-400" />
+                  <span className="hidden sm:inline">Entrar</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setIsHistoryOpen(true)}
+                onClick={handleOpenHistory}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 rounded-lg transition cursor-pointer"
               >
                 <History className="w-4 h-4 text-amber-400" />
@@ -535,6 +627,34 @@ export function App() {
         onClose={() => setIsHistoryOpen(false)}
         onLoadFull={(report) => setForm(report)}
         onLoadFleetsOnly={handleLoadFleetsOnly}
+      />
+
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => {
+          setIsAuthOpen(false);
+          setPendingAction(null);
+        }}
+        onAuthenticated={() => {
+          setIsGuest(false);
+          if (pendingAction === 'history') {
+            setIsHistoryOpen(true);
+          } else if (pendingAction === 'save') {
+            void executeSaveSupabase();
+          }
+          setPendingAction(null);
+        }}
+        onGuestAccess={(withSupabaseJwt) => {
+          setIsGuest(true);
+          if (!withSupabaseJwt) {
+            setSavedToast('Acesso como convidado ativado (modo local).');
+            setTimeout(() => setSavedToast(null), 3500);
+          } else {
+            setSavedToast('Acesso como convidado conectado via JWT!');
+            setTimeout(() => setSavedToast(null), 3000);
+          }
+          setPendingAction(null);
+        }}
       />
     </>
   );
