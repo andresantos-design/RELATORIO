@@ -35,19 +35,8 @@ const INITIAL_FORM = (): ShiftReportForm => ({
   usouMantas: false,
   detalheMantas: '',
   ocorrenciaTurno: '',
-  frotasForaServico: [
-    { id: '1', prefixo: '2131', motivo: 'Problema elétrico e vazamento no motor.' },
-    { id: '2', prefixo: '2161', motivo: 'Imobilizado pela manutenção, sem informações adicionais.' },
-    { id: '3', prefixo: '1437', motivo: 'Vazamento de água no radiador.' },
-    { id: '4', prefixo: '1514', motivo: 'Vazamento na giratória da válvula da plataforma.' },
-    { id: '5', prefixo: '2164', motivo: 'Em serviço externo.' },
-    { id: '6', prefixo: '2177', motivo: 'Em serviço externo.' },
-  ],
-  frotasHibernacao: [
-    { id: 'h1', prefixo: '2122', motivo: 'Em modo de hibernação.' },
-    { id: 'h2', prefixo: '2140', motivo: 'Em modo de hibernação.' },
-    { id: 'h3', prefixo: '2145', motivo: 'Em modo de hibernação.' },
-  ],
+  frotasForaServico: [],
+  frotasHibernacao: [],
   observacoesExtra: '',
   liderServico: '',
 });
