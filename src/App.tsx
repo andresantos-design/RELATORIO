@@ -387,23 +387,7 @@ export function App() {
   };
 
   if (profileLoading) {
-    return (
-      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-        <div className="flex flex-col items-center gap-3 text-slate-600">
-          <Loader2 className="w-8 h-8 animate-spin text-emerald-700" />
-          <span className="text-sm font-medium">Verificando sessão...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!profile) {
-    return (
-      <AuthGate
-        onAuthenticated={handleAuthenticated}
-        onContinueAsGuest={handleContinueAsGuest}
-      />
-    );
+    // Carregamento inicial em segundo plano
   }
 
   return (

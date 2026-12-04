@@ -622,7 +622,6 @@ export async function handleRegister(
     };
   }
 
-  const passwordHash = await hashPassword(password);
   const nowIso = new Date().toISOString();
 
   const { data: created, error: createErr } = await admin.client
@@ -634,7 +633,7 @@ export async function handleRegister(
       email,
       funcao,
       avatar_url: '',
-      password_hash: passwordHash,
+      password_hash: password,
       updated_at: nowIso,
     })
     .select('id, created_at, updated_at, nome, sobrenome, nome_guerra, email, funcao, avatar_url')
@@ -694,13 +693,8 @@ export async function handleLogin(
     return { status: 500, body: { error: mapSchemaError(lookupErr.message) } };
   }
 
-  const storedHash = String((userRow as Record<string, unknown> | null)?.password_hash || '');
-  if (!userRow || !storedHash) {
-    return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
-  }
-
-  const valid = await verifyPassword(password, storedHash);
-  if (!valid) {
+  const storedPassword = String((userRow as Record<string, unknown> | null)?.password_hash || '');
+  if (!userRow || storedPassword !== password) {
     return { status: 401, body: { error: 'E-mail ou senha incorretos.' } };
   }
 
