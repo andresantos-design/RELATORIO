@@ -13,7 +13,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { ShiftReportDBRow, ShiftReportForm } from '../types/report';
-import { formatDateBR } from '../utils/formatReport';
+import { formatDateBR, parseShiftPeriod } from '../utils/formatReport';
 
 interface HistoryModalProps {
   isOpen: boolean;
@@ -98,27 +98,43 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     }
   };
 
-  const mapRowToForm = (row: ShiftReportDBRow): ShiftReportForm => ({
-    id: row.id,
-    numeroRegistro: row.numero_registro,
-    periodo: row.periodo,
-    dataTurno: row.data_turno,
-    seniores: row.seniores || '',
-    ptsEmitidas: row.pts_emitidas || '0',
-    teveVazamento: Boolean(row.teve_vazamento),
-    detalheVazamento: row.detalhe_vazamento || '',
-    usouMantas: Boolean(row.usou_mantas),
-    detalheMantas: row.detalhe_mantas || '',
-    ocorrenciaTurno: row.ocorrencia_turno || '',
-    frotasForaServico: Array.isArray(row.frotas_fora_servico)
-      ? row.frotas_fora_servico
-      : [],
-    frotasHibernacao: Array.isArray(row.frotas_hibernacao)
-      ? row.frotas_hibernacao
-      : [],
-    observacoesExtra: row.observacoes_extra || '',
-    liderServico: row.lider_servico || '',
-  });
+  const mapRowToForm = (row: ShiftReportDBRow): ShiftReportForm => {
+    const parsed = parseShiftPeriod(row.periodo);
+    const ausencias = Array.isArray(row.ausencias) ? row.ausencias : [];
+    const ptsLista = Array.isArray(row.pts_lista) ? row.pts_lista : [];
+    const vazamentosLista = Array.isArray(row.vazamentos_lista)
+      ? row.vazamentos_lista
+      : [];
+
+    return {
+      id: row.id,
+      numeroRegistro: row.numero_registro,
+      periodo: row.periodo,
+      turno: parsed.turno,
+      horarioTurno: parsed.horarioTurno,
+      supervisao: row.supervisao || '',
+      editorLt: row.editor_lt || '',
+      editor: row.editor || '',
+      dataTurno: row.data_turno,
+      ausencia: ausencias.length > 0 ? 'sim' : (row.ausencia ?? 'nao'),
+      ausencias,
+      tevePts: ptsLista.length > 0 ? 'sim' : (row.teve_pts ?? 'nao'),
+      ptsLista,
+      vazamentoJet:
+        vazamentosLista.length > 0 ? 'sim' : (row.vazamento_jet ?? 'nao'),
+      vazamentosLista,
+      frotasForaServico: Array.isArray(row.frotas_fora_servico)
+        ? row.frotas_fora_servico
+        : [],
+      frotasHibernacao: Array.isArray(row.frotas_hibernacao)
+        ? row.frotas_hibernacao
+        : [],
+      frotasLiberadas: Array.isArray(row.frotas_liberadas)
+        ? row.frotas_liberadas
+        : [],
+      observacoesExtra: row.observacoes_extra || '',
+    };
+  };
 
   const formatCreatedTime = (iso: string): string => {
     const parsed = new Date(iso);
@@ -139,9 +155,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       registroStr.includes(q) ||
       r.periodo.toLowerCase().includes(q) ||
       formatDateBR(r.data_turno).includes(q) ||
-      (r.lider_servico || '').toLowerCase().includes(q) ||
-      (r.seniores || '').toLowerCase().includes(q) ||
-      (r.ocorrencia_turno || '').toLowerCase().includes(q)
+      (r.editor_lt || '').toLowerCase().includes(q) ||
+      (r.supervisao || '').toLowerCase().includes(q) ||
+      (r.editor || '').toLowerCase().includes(q) ||
+      (r.observacoes_extra || '').toLowerCase().includes(q)
     );
   });
 
@@ -183,7 +200,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filtrar por #registro, data, período, líder, sênior ou ocorrência..."
+              placeholder="Filtrar por #registro, data, turno, LT, supervisão, editor ou ocorrência..."
               className="w-full pl-9 pr-4 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
@@ -240,7 +257,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-1">
                         <span className="inline-flex items-center gap-1">
                           <User className="w-3.5 h-3.5 text-slate-400" />
-                          Líder: <strong>{row.lider_servico || 'Não informado'}</strong>
+                          LT: <strong>{row.editor_lt || 'Não informado'}</strong>
                         </span>
                         <span>
                           Fora de serviço:{' '}
@@ -249,6 +266,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         <span>
                           Hibernação:{' '}
                           <strong>{row.frotas_hibernacao?.length || 0}</strong>
+                        </span>
+                        <span>
+                          Liberado:{' '}
+                          <strong>{row.frotas_liberadas?.length || 0}</strong>
                         </span>
                       </div>
                     </div>
